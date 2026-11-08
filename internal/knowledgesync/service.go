@@ -1,12 +1,15 @@
 package knowledgesync
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -55,6 +58,7 @@ type InitializeRequest struct {
 	ProjectRequest
 	Mode               string              `json:"mode"`
 	ExternalReferences []ExternalReference `json:"externalReferences"`
+	Scheduled          bool                `json:"-"`
 }
 
 type SyncResult struct {
@@ -318,16 +322,23 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 		return SyncResult{}, fmt.Errorf("external references exceed %d", MaxExternalReferences)
 	}
 	started := time.Now()
+	runKind := map[bool]string{true: "enrich", false: "initialize"}[update]
+	if request.Scheduled {
+		runKind = "scheduled-enrich"
+	}
 	run := SyncRun{
-		ID:        newRunID(request.ProjectID, map[bool]string{true: "enrich", false: "initialize"}[update]),
+		ID:        newRunID(request.ProjectID, runKind),
 		ProjectID: request.ProjectID,
+		Kind:      runKind,
 		Status:    "running", Stage: StagePreparing, Progress: 2,
 		StartedAt: started.Format(time.RFC3339), UpdatedAt: started.Format(time.RFC3339), Warnings: []string{},
 	}
-	if update {
-		run.Kind = "enrich"
-	} else {
-		run.Kind = "initialize"
+	if !request.Scheduled {
+		if update {
+			run.Kind = "enrich"
+		} else {
+			run.Kind = "initialize"
+		}
 	}
 	state, _ := s.store.LoadState(request.ProjectID)
 	state.ProjectID = request.ProjectID
@@ -365,7 +376,11 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 	run.Branch = gitState.Branch
 	run.TargetRevision = gitState.Head
 	s.recordRunStage(&run, StageScanningRepository, 25)
-	inventory, err := BuildInventory(ctx, request.ProjectRoot, s.git, s.codeGraph, profile.Scan)
+	inventoryCodeGraph := s.codeGraph
+	if request.Scheduled {
+		inventoryCodeGraph = nil
+	}
+	inventory, err := BuildInventory(ctx, request.ProjectRoot, s.git, inventoryCodeGraph, profile.Scan)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -459,7 +474,7 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 				return SyncResult{}, fmt.Errorf("delta change set exceeds scan.limits.maxFilesPerUpdate (%d > %d); split the commit or raise the limit", changedFiles, manifestLimit)
 			}
 			manifestCandidates = deltaChanged
-			if profile.CodeGraph.Enabled && s.codeGraph != nil {
+			if !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
 				s.recordRunStage(&run, StageAnalyzingCodeGraph, 45)
 				if resolvedImpact, impactErr := s.codeGraph.Impact(request.ProjectRoot, deltaChanged, profile.CodeGraph.ImpactDepth); impactErr == nil {
 					impact = resolvedImpact
@@ -541,7 +556,11 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 		Timeout:         time.Duration(profile.OpenWiki.TimeoutMinutes) * time.Minute,
 	}
 	if update {
-		compileInput.ExistingKnowledge, err = readExistingKnowledge(request.ProjectRoot)
+		if request.Scheduled {
+			compileInput.ExistingKnowledge, err = readCommittedExistingKnowledge(ctx, s.git, request.ProjectRoot, gitState.Head)
+		} else {
+			compileInput.ExistingKnowledge, err = readExistingKnowledge(request.ProjectRoot)
+		}
 		if err != nil {
 			return SyncResult{}, err
 		}
@@ -572,7 +591,7 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 	evidence := []ProposalEvidence{
 		{Kind: "git", Source: request.ProjectRoot, Summary: fmt.Sprintf("%d tracked files selected for compilation", len(manifest)), Paths: manifest, Revision: gitState.Head},
 	}
-	if profile.CodeGraph.Enabled && s.codeGraph != nil {
+	if !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
 		evidence = append(evidence, ProposalEvidence{Kind: "codegraph", Source: "CodeGraph", Summary: inventory.CodeGraph, Revision: gitState.Head})
 	}
 	if impactAvailable {
@@ -594,6 +613,7 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 	if err != nil {
 		return SyncResult{}, err
 	}
+	proposal.Automatic = request.Scheduled
 	proposal.Warnings = append(proposal.Warnings, generated.Warnings...)
 	proposal.Warnings = append(proposal.Warnings, run.Warnings...)
 	if err := s.store.SaveProposal(proposal); err != nil {
@@ -626,27 +646,57 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 }
 
 func (s *Service) CheckUpdates(ctx context.Context, request ProjectRequest) (SyncResult, error) {
+	return s.checkUpdates(ctx, request, false)
+}
+
+func (s *Service) CheckScheduledUpdates(ctx context.Context, request ProjectRequest) (SyncResult, error) {
+	if err := validateProjectRequest(request); err != nil {
+		return SyncResult{}, err
+	}
+	profile, err := LoadProfile(request.ProjectRoot)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	state, err := s.store.LoadState(request.ProjectID)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	if !profile.Schedule.Enabled || !profile.Schedule.CommittedChangesOnly {
+		return SyncResult{State: state, Message: "Scheduled knowledge sync is disabled."}, nil
+	}
+	if state.LastProcessedCommit == "" {
+		return SyncResult{State: state, Message: "Knowledge sync has no committed baseline; initialize or adopt the KB first."}, nil
+	}
+	return s.checkUpdates(ctx, request, true)
+}
+
+func (s *Service) checkUpdates(ctx context.Context, request ProjectRequest, scheduled bool) (SyncResult, error) {
 	release, err := s.acquire(request.ProjectID)
 	if err != nil {
 		return SyncResult{}, err
 	}
-	result, autoEnrich, err := s.checkUpdatesLocked(ctx, request)
+	result, autoEnrich, err := s.checkUpdatesLocked(ctx, request, scheduled)
 	release()
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if !autoEnrich {
-		return result, nil
+	if autoEnrich {
+		enriched, compileErr := s.compilePreview(ctx, InitializeRequest{ProjectRequest: request, Scheduled: scheduled}, true)
+		if compileErr != nil {
+			return enriched, compileErr
+		}
+		result = enriched
+		if !scheduled {
+			result.Message = "Committed changes were detected; a review proposal was generated automatically."
+		}
 	}
-	enriched, err := s.CheckAndEnrich(ctx, InitializeRequest{ProjectRequest: request})
-	if err != nil {
-		return enriched, err
+	if scheduled {
+		return s.applyScheduledProposal(ctx, request, result)
 	}
-	enriched.Message = "Committed changes were detected; a review proposal was generated automatically."
-	return enriched, nil
+	return result, nil
 }
 
-func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest) (SyncResult, bool, error) {
+func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest, scheduled bool) (SyncResult, bool, error) {
 	if err := validateProjectRequest(request); err != nil {
 		return SyncResult{}, false, err
 	}
@@ -664,9 +714,14 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 		Branch: gitState.Branch, BaseRevision: state.LastProcessedCommit, TargetRevision: gitState.Head,
 		Status: "succeeded", StartedAt: now, EndedAt: now, Warnings: []string{},
 	}
+	invalidProposalAtCurrentHead := false
 	if state.PendingProposalID != "" {
 		pending, loadErr := s.store.LoadProposal(request.ProjectID, state.PendingProposalID)
-		if loadErr == nil && pending.Status == ProposalPending &&
+		if scheduled && loadErr == nil && pending.Status == ProposalInvalid && pending.TargetRevision == gitState.Head {
+			invalidProposalAtCurrentHead = true
+		}
+		pendingActive := loadErr == nil && (pending.Status == ProposalPending || pending.Status == ProposalPartiallyApplied)
+		if pendingActive &&
 			pending.Validation.Valid && len(pending.Validation.Errors) == 0 &&
 			pending.TargetRevision == gitState.Head {
 			state.Status = StatusProposalPending
@@ -678,9 +733,12 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 			_ = s.store.SaveRun(run)
 			return SyncResult{State: state, Run: run, Message: "A valid knowledge Proposal is already pending for the current HEAD; review it before generating another one."}, false, nil
 		}
-		if loadErr == nil && pending.Status == ProposalPending {
+		if pendingActive {
 			pending.ResolvedAt = now
 			if !pending.Validation.Valid || len(pending.Validation.Errors) > 0 {
+				if scheduled && pending.TargetRevision == gitState.Head {
+					invalidProposalAtCurrentHead = true
+				}
 				pending.Status = ProposalInvalid
 				run.ReasonCode = "pending_proposal_invalid"
 				run.Reason = fmt.Sprintf("Pending Proposal %s failed validation and no longer blocks regeneration.", pending.ID)
@@ -698,6 +756,16 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 		state.Status = StatusReady
 		state.LastCheckedAt = now
 		_ = s.store.SaveState(state)
+	}
+	if invalidProposalAtCurrentHead {
+		state.Status = StatusUpdateAvailable
+		state.LastCheckedAt = now
+		run.ReasonCode = "invalid_proposal_manual_review"
+		run.Reason = "An invalid Proposal already targets this HEAD; automatic regeneration is disabled until new commits arrive."
+		run.NextAction = "manual_review"
+		_ = s.store.SaveState(state)
+		_ = s.store.SaveRun(run)
+		return SyncResult{State: state, Run: run, Message: "The existing Proposal is invalid; it was left for manual review and will not be regenerated for this commit."}, false, nil
 	}
 	pendingWasResolved := run.ReasonCode == "pending_proposal_invalid" ||
 		run.ReasonCode == "pending_proposal_stale" ||
@@ -727,6 +795,15 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 		state.LastCheckedAt = now
 		_ = s.store.SaveRun(run)
 		_ = s.store.SaveState(state)
+		if scheduled {
+			run.ReasonCode = "git_base_missing_manual_review"
+			run.NextAction = "manual_review"
+			run.Reason = "The processed Git base is unavailable; automatic full comparisons are disabled."
+			state.Status = StatusUpdateAvailable
+			_ = s.store.SaveRun(run)
+			_ = s.store.SaveState(state)
+			return SyncResult{State: state, Run: run, Message: "Git history changed; review it manually before generating a full proposal."}, false, nil
+		}
 		return SyncResult{State: state, Run: run, Message: "Git history changed; a full enrichment proposal will be generated automatically."}, true, nil
 	}
 	classified := ClassifyChanges(changes)
@@ -741,7 +818,20 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 		run.NextAction = "generate_proposal"
 		_ = s.store.SaveRun(run)
 		_ = s.store.SaveState(state)
+		if scheduled {
+			return SyncResult{State: state, Run: run, Message: "The previous Proposal needs manual review; automatic regeneration was skipped for this unchanged commit."}, false, nil
+		}
 		return SyncResult{State: state, Run: run, Message: "The previous Proposal was invalid or stale; a replacement review proposal will be generated automatically."}, true, nil
+	}
+	if scheduled && classified.Class == ChangeHighRisk {
+		state.Status = StatusUpdateAvailable
+		state.LastCheckedAt = now
+		run.ReasonCode = "high_risk_manual_review"
+		run.Reason = "The committed change set is classified as high risk and requires manual review."
+		run.NextAction = "manual_review"
+		_ = s.store.SaveRun(run)
+		_ = s.store.SaveState(state)
+		return SyncResult{State: state, Run: run, Message: "High-risk committed changes were found; automatic proposal generation was skipped for manual review."}, false, nil
 	}
 	switch classified.Class {
 	case ChangeKnowledgeOnly:
@@ -790,6 +880,110 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 	}
 }
 
+func (s *Service) applyScheduledProposal(ctx context.Context, request ProjectRequest, result SyncResult) (SyncResult, error) {
+	profile, err := LoadProfile(request.ProjectRoot)
+	if err != nil {
+		return result, err
+	}
+	if !profile.Schedule.Enabled || !profile.Schedule.CommittedChangesOnly {
+		return result, nil
+	}
+	state, err := s.store.LoadState(request.ProjectID)
+	if err != nil {
+		return result, err
+	}
+	proposalID := state.PendingProposalID
+	if proposalID == "" && result.Proposal != nil {
+		proposalID = result.Proposal.ID
+	}
+	if proposalID == "" {
+		return result, nil
+	}
+	proposal, err := s.store.LoadProposal(request.ProjectID, proposalID)
+	if err != nil {
+		return result, err
+	}
+	result.Proposal = &proposal
+	result.State = state
+	if !proposal.Automatic || (proposal.Status != ProposalPending && proposal.Status != ProposalPartiallyApplied) ||
+		!proposal.Validation.Valid || len(proposal.Validation.Errors) > 0 {
+		return result, nil
+	}
+	if len(proposal.Changes) == 0 {
+		proposal.Status = ProposalApplied
+		proposal.ResolvedAt = time.Now().Format(time.RFC3339)
+		if err := s.store.SaveProposal(proposal); err != nil {
+			return result, err
+		}
+		state.LastProcessedCommit = proposal.TargetRevision
+		state.PendingProposalID = ""
+		state.Status = StatusUpToDate
+		state.LastCheckedAt = proposal.ResolvedAt
+		state.LastSuccessfulAt = proposal.ResolvedAt
+		state.LastKnowledgeHash, _ = knowledgeHash(request.ProjectRoot)
+		if err := s.store.SaveState(state); err != nil {
+			return result, err
+		}
+		result.Run.ReasonCode = "proposal_no_changes"
+		result.Run.Reason = "The scheduled Proposal contained no KB changes; the committed baseline was advanced."
+		result.Run.NextAction = "none"
+		result.Run.EndedAt = proposal.ResolvedAt
+		_ = s.store.SaveRun(result.Run)
+		result.State = state
+		result.Proposal = &proposal
+		result.Message = "The automatic Proposal contained no KB changes; the committed baseline was advanced without applying files."
+		return result, nil
+	}
+	paths, err := automaticProposalPaths(ctx, s.git, request.ProjectRoot, proposal)
+	if err != nil {
+		return result, err
+	}
+	if len(paths) == 0 {
+		result.Message = "The automatic Proposal contains no unapplied safe paths; remaining changes are waiting for manual review."
+		return result, nil
+	}
+	applied, err := s.ApplyProposal(ctx, request, proposal.ID, ApplyProposalInput{
+		Paths: paths, requireUnchanged: true, preserveSelection: true,
+	})
+	if err != nil {
+		return applied, err
+	}
+	applied.Message = "Safe default-selected KB changes were applied locally; human-managed and destructive changes remain for review."
+	return applied, nil
+}
+
+func automaticProposalPaths(ctx context.Context, runner GitRunner, projectRoot string, proposal KnowledgeProposal) ([]string, error) {
+	committedKnowledge, err := readCommittedExistingKnowledge(ctx, runner, projectRoot, proposal.TargetRevision)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, change := range proposal.Changes {
+		if !change.Selected || change.Applied || change.ManagedBy != "openwiki" ||
+			(change.Action != "create" && change.Action != "update") ||
+			!strings.HasPrefix(normalizeRelativePath(change.Path), DefaultKnowledgeRoot+"/") ||
+			strings.ToLower(filepath.Ext(change.Path)) != ".md" {
+			continue
+		}
+		committed, existsAtTarget := committedKnowledge[normalizeRelativePath(change.Path)]
+		target, err := SafeProjectPath(projectRoot, change.Path)
+		if err != nil {
+			continue
+		}
+		current, err := os.ReadFile(target)
+		if os.IsNotExist(err) {
+			if !existsAtTarget && change.Action == "create" && change.Before == "" {
+				paths = append(paths, change.Path)
+			}
+			continue
+		}
+		if err == nil && existsAtTarget && bytes.Equal(current, committed) && string(current) == change.Before {
+			paths = append(paths, change.Path)
+		}
+	}
+	return paths, nil
+}
+
 func (r *SyncRun) MessageFallback() {}
 
 func (s *Service) ApplyProposal(ctx context.Context, request ProjectRequest, proposalID string, input ApplyProposalInput) (SyncResult, error) {
@@ -825,12 +1019,17 @@ func (s *Service) ApplyProposal(ctx context.Context, request ProjectRequest, pro
 	state.ProjectID = request.ProjectID
 	state.ProjectRoot = filepath.Clean(request.ProjectRoot)
 	state.Branch = applied.Branch
-	state.LastProcessedCommit = applied.TargetRevision
 	state.LastKnowledgeHash, _ = knowledgeHash(request.ProjectRoot)
 	state.LastSuccessfulAt = now
 	state.LastCheckedAt = now
-	state.Status = StatusReady
-	state.PendingProposalID = ""
+	if applied.Status == ProposalPartiallyApplied {
+		state.Status = StatusProposalPending
+		state.PendingProposalID = applied.ID
+	} else {
+		state.LastProcessedCommit = applied.TargetRevision
+		state.Status = StatusReady
+		state.PendingProposalID = ""
+	}
 	state.LastError = ""
 	resetSyncFailures(&state)
 	if err := s.store.SaveState(state); err != nil {
@@ -1165,7 +1364,7 @@ func (s *Service) RejectProposal(request ProjectRequest, proposalID string) (Syn
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if proposal.Status != ProposalPending {
+	if proposal.Status != ProposalPending && proposal.Status != ProposalPartiallyApplied {
 		return SyncResult{}, fmt.Errorf("proposal is not pending")
 	}
 	proposal.Status = ProposalRejected
@@ -1177,6 +1376,11 @@ func (s *Service) RejectProposal(request ProjectRequest, proposalID string) (Syn
 	state.PendingProposalID = ""
 	state.Status = StatusReady
 	state.LastCheckedAt = time.Now().Format(time.RFC3339)
+	if gitState, gitErr := ReadGitState(context.Background(), s.git, request.ProjectRoot); gitErr == nil && gitState.Head == proposal.TargetRevision {
+		state.LastProcessedCommit = proposal.TargetRevision
+		state.LastSuccessfulAt = state.LastCheckedAt
+		state.LastKnowledgeHash, _ = knowledgeHash(request.ProjectRoot)
+	}
 	resetSyncFailures(&state)
 	if err := s.store.SaveState(state); err != nil {
 		return SyncResult{}, err
@@ -1269,6 +1473,49 @@ func readExistingKnowledge(projectRoot string) (map[string][]byte, error) {
 		return files, nil
 	}
 	return files, err
+}
+
+func readCommittedExistingKnowledge(ctx context.Context, runner GitRunner, projectRoot, revision string) (map[string][]byte, error) {
+	if strings.TrimSpace(revision) == "" {
+		return nil, fmt.Errorf("committed KnowledgeBase revision is empty")
+	}
+	tracked, err := runner.Run(ctx, projectRoot, "ls-tree", "-r", "--name-only", "-z", revision, "--", knowledgebase.DefaultRoot)
+	if err != nil {
+		return nil, fmt.Errorf("list committed KnowledgeBase at %s: %w", revision, err)
+	}
+	if len(tracked) == 0 {
+		return map[string][]byte{}, nil
+	}
+	archive, err := runner.Run(ctx, projectRoot, "archive", "--format=tar", revision, "--", knowledgebase.DefaultRoot)
+	if err != nil {
+		return nil, fmt.Errorf("read committed KnowledgeBase at %s: %w", revision, err)
+	}
+	files := map[string][]byte{}
+	reader := tar.NewReader(bytes.NewReader(archive))
+	for {
+		header, nextErr := reader.Next()
+		if nextErr == io.EOF {
+			break
+		}
+		if nextErr != nil {
+			return nil, nextErr
+		}
+		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+			continue
+		}
+		relative := normalizeRelativePath(header.Name)
+		if relative == "" || relative == "." || strings.HasPrefix(relative, "../") ||
+			!strings.HasPrefix(relative, knowledgebase.DefaultRoot+"/") ||
+			strings.ToLower(filepath.Ext(relative)) != ".md" {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(reader, header.Size))
+		if readErr != nil {
+			return nil, readErr
+		}
+		files[relative] = data
+	}
+	return files, nil
 }
 
 func validateGeneratedBundle(projectRoot string, generated map[string][]byte) (ProposalValidation, error) {

@@ -721,6 +721,8 @@ def main(argv: list[str] | None = None) -> int:
                bool(args.requirements_status))
     if sum(actions) != 1:
         parser.error('choose exactly one of --new, --resume, --cancel, --inspect-task, --migrate-task, --requirements-status')
+    if args.new is not None or args.resume or args.migrate_task:
+        parser.error('Multica agent dispatch has been retired; use --inspect-task or --requirements-status for read-only history.')
     resuming = args.resume or args.cancel or args.inspect_task
     if resuming and any((args.workflow,args.communication,args.decision_actor_id,args.project_root)):
         parser.error('workflow, communication, decision owners and project root are fixed when creating a task')

@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "03 门下省方案审议协议"
+description: "门下省阶段的方案审议协议，对每个任务的实现方案做逐项双视角审查。"
+resource: KnowledgeBase/project/domains/review-orchestration/03-menxia-protocol.md
+tags: [review-orchestration, menxia, protocol]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 03 门下省方案审议协议
 
 ## 1. 输入

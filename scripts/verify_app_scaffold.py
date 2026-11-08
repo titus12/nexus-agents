@@ -32,7 +32,6 @@ REQUIRED_PLAN_FILES = [
     "docs/plans/01-design-shell-and-style.md",
     "docs/plans/02-project-management-prototype.md",
     "docs/plans/03-agent-rule-skill-prototype.md",
-    "docs/plans/04-workflow-editor-prototype.md",
     "docs/plans/05-model-proxy-prototype.md",
     "docs/plans/06-prototype-verification.md",
 ]
@@ -71,9 +70,9 @@ def main() -> None:
     expect("func NewServer()" in server_go, "server.go must expose NewServer")
     expect("func NewServerWithStore" in server_go, "server.go must expose NewServerWithStore")
     expect('"/api/health"' in server_go, "server.go must register /api/health")
-    for token in ['"/api/bootstrap"', '"/api/projects"', '"/api/templates/"', '"/api/workflows"', '"/api/model-routes"']:
+    for token in ['"/api/bootstrap"', '"/api/projects"', '"/api/templates/"', '"/api/model-routes"']:
         expect(token in server_go, f"server.go missing endpoint {token}")
-    for token in ["handleProjectImport", "SyncProjectCopy", "DetachProjectCopy", "SyncPreview", "CreateTemplate", "CreateWorkflow", "DuplicateWorkflow"]:
+    for token in ["handleProjectImport", "SyncProjectCopy", "DetachProjectCopy", "SyncPreview", "CreateTemplate"]:
         expect(token in server_go, f"server.go missing V1 mutation behavior {token}")
     for token in ["handleWebUI", "webui.Dist()", "http.FileServer", "index.html", "handleAPINotFound"]:
         expect(token in server_go, f"server.go missing embedded Vue behavior {token}")
@@ -93,13 +92,13 @@ def main() -> None:
         expect(dep in dev_deps, f"web/package.json missing dev dependency {dep}")
 
     api_ts = read("web/src/api.ts")
-    for token in ["fetchBootstrap", "fetchTemplates", "fetchProjectConfig", "fetchWorkflows", "fetchModelRoutes", "fetchWorkflowGraph"]:
+    for token in ["fetchBootstrap", "fetchTemplates", "fetchProjectConfig", "fetchModelRoutes"]:
         expect(token in api_ts, f"api.ts missing client function {token}")
-    for token in ["importProject", "createTemplate", "updateTemplate", "deleteTemplate", "fetchSyncPreview", "syncProjectCopy", "detachProjectCopy", "fetchProjectWorkflowGraph", "updateProjectWorkflowGraph", "createProjectWorkflow", "deleteProjectWorkflow", "createWorkflow", "updateWorkflow", "duplicateWorkflow", "deleteWorkflow", "resolveModelRoute"]:
+    for token in ["importProject", "createTemplate", "updateTemplate", "deleteTemplate", "fetchSyncPreview", "syncProjectCopy", "detachProjectCopy", "resolveModelRoute"]:
         expect(token in api_ts, f"api.ts missing mutation client function {token}")
 
     types_ts = read("web/src/types.ts")
-    for token in ["TemplateLibrary", "ProjectConfigSet", "ProjectCopy", "ModelRoute", "WorkflowGraph"]:
+    for token in ["TemplateLibrary", "ProjectConfigSet", "ProjectCopy", "ModelRoute"]:
         expect(token in types_ts, f"types.ts missing type {token}")
     for token in ["modelTier", "rulesCount", "skillsCount", "applicableAgents", "relatedRules", "relatedSkills", "codexProjection", "claudeSource"]:
         expect(token in types_ts, f"types.ts missing template metadata field {token}")
@@ -113,23 +112,20 @@ def main() -> None:
         "templateLibrary",
         "projectConfigSets",
         "modelRoutes",
-        "workflowGraph",
         "drawerMode",
         "showImportModal",
-        "Node Palette",
-        "Project Workflows",
         "createTemplateForCurrentPage",
         "syncSelectedProjectCopy",
         "detachSelectedProjectCopy",
         "openSyncPreviewDrawer",
         "syncPreview",
-        "duplicateWorkflow",
         "runProxyFailureTest",
         "saveRouteMock",
         "openProxyTest",
-        "runWorkflow",
     ]:
         expect(token in app_vue, f"App.vue missing V1 page behavior token {token}")
+    for token in ["WorkflowGraph", "Project Workflows", "Node Palette", "runWorkflow"]:
+        expect(token not in app_vue, f"App.vue still exposes retired workflow UI token {token}")
 
     styles = read("web/src/styles.css")
     for token in ["--bg-base", ".sidebar", ".topbar", ".asset-card", ".drawer-backdrop", ".modal", ".detail-list", ".sync-preview-item"]:
@@ -140,7 +136,7 @@ def main() -> None:
         expect(token in verify_all, f"verify_all.ps1 missing command token {token}")
 
     smoke_app = read("scripts/smoke_app.ps1")
-    for token in ["Start-Process", "Get-Random", "$base/api/health", "$base/api/bootstrap", "$base/projects/btd-game-server/workflows", "model-routes/resolve", "templates/rules", "sync-preview", "duplicate", "proj_agent_btd_go_worker", "Project workflow graph", "Stop-Process"]:
+    for token in ["Start-Process", "Get-Random", "$base/api/health", "$base/api/bootstrap", "$base/projects/btd-game-server", "model-routes/resolve", "templates/rules", "sync-preview", "proj_agent_btd_go_worker", "Stop-Process"]:
         expect(token in smoke_app, f"smoke_app.ps1 missing smoke token {token}")
 
     readme = read("README.md")

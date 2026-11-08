@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "08 测试、恢复与运行手册"
+description: "审议编排器的测试、故障恢复与运行手册。"
+resource: KnowledgeBase/project/domains/review-orchestration/08-testing-and-recovery.md
+tags: [review-orchestration, testing, recovery]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 08 测试、恢复与运行手册
 
 ## 1. 本地单元测试

@@ -85,16 +85,11 @@ func decodeJSON(t *testing.T, response *httptest.ResponseRecorder, target any) {
 func newIsolatedServer(t *testing.T) http.Handler {
 	t.Helper()
 
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new isolated evaluation store: %v", err)
-	}
 	return newServerWithOptions(
 		catalog.NewStoreFromData(catalog.TemplateBootstrapData(), nil, nil),
 		catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}),
 		codexrouter.NewService(codexrouter.DefaultConfig()),
 		defaultLocalDirectoryPicker{},
-		evaluationStore,
 	)
 }
 
@@ -161,7 +156,7 @@ func TestWebUIAssetServesFromVueDist(t *testing.T) {
 
 func TestWebUISPAFallbackServesIndex(t *testing.T) {
 	server := NewServer()
-	response := requestJSON(t, server, http.MethodGet, "/projects/btd-game-server/workflows", "")
+	response := requestJSON(t, server, http.MethodGet, "/projects/btd-game-server/skills", "")
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected SPA fallback status 200, got %d", response.Code)
@@ -187,14 +182,13 @@ func TestBootstrapEndpoint(t *testing.T) {
 			Agents    []struct{ ID string } `json:"agents"`
 			Rules     []struct{ ID string } `json:"rules"`
 			Skills    []struct{ ID string } `json:"skills"`
-			Workflows []struct{ ID string } `json:"workflows"`
 		} `json:"templateLibrary"`
 		Projects          []struct{ ID string }            `json:"projects"`
 		ProjectConfigSets map[string][]catalog.ProjectCopy `json:"projectConfigSets"`
 	}
 	getJSON(t, server, "/api/bootstrap", &body)
 
-	if len(body.TemplateLibrary.Agents) == 0 || len(body.TemplateLibrary.Rules) == 0 || len(body.TemplateLibrary.Skills) == 0 || len(body.TemplateLibrary.Workflows) == 0 {
+	if len(body.TemplateLibrary.Rules) == 0 || len(body.TemplateLibrary.Skills) == 0 {
 		t.Fatalf("expected template library to be populated, got %#v", body.TemplateLibrary)
 	}
 	if len(body.Projects) != 0 {
@@ -219,214 +213,6 @@ func TestProjectEndpoints(t *testing.T) {
 	missing := requestJSON(t, server, http.MethodGet, "/api/projects/missing", "")
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("expected missing project status 404, got %d", missing.Code)
-	}
-}
-
-func TestEvaluationEndpoints(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), nil, defaultLocalDirectoryPicker{}, evaluationStore).(*Server)
-
-	createResponse := requestJSON(t, server, http.MethodPost, "/api/task-runs", `{
-		"projectId":"sample",
-		"workflowTemplateId":"bugfix",
-		"workflowCopyId":"proj_workflow_sample_bugfix",
-		"workflowType":"bugfix",
-		"taskTitle":"fix panic",
-		"submittedStatus":"success",
-		"durationMs":1200000,
-		"context":{"agent":"debugger","model":"gpt-5.4","rules":["bugfix-core"],"tools":["shell"]},
-		"metrics":{"testRunCount":2,"retryCount":0},
-		"evidence":{"verification":{"hasVerification":true,"passed":true}}
-	}`)
-	if createResponse.Code != http.StatusCreated {
-		t.Fatalf("expected task run create status 201, got %d body=%s", createResponse.Code, createResponse.Body.String())
-	}
-	var created catalog.TaskRun
-	decodeJSON(t, createResponse, &created)
-	if created.ID == "" || created.EvaluationStatus != "pending" {
-		t.Fatalf("expected pending task run, got %#v", created)
-	}
-
-	runResponse := requestJSON(t, server, http.MethodPost, "/api/evaluations/run-pending", "")
-	if runResponse.Code != http.StatusOK {
-		t.Fatalf("expected run pending status 200, got %d", runResponse.Code)
-	}
-	var runBody struct {
-		Evaluated int `json:"evaluated"`
-	}
-	decodeJSON(t, runResponse, &runBody)
-	if runBody.Evaluated != 1 {
-		t.Fatalf("expected one evaluated task run, got %#v", runBody)
-	}
-
-	var evaluations []catalog.Evaluation
-	getJSON(t, server, "/api/evaluations", &evaluations)
-	if len(evaluations) != 1 || evaluations[0].RunID != created.ID || evaluations[0].RubricID != "bugfix-rubric" {
-		t.Fatalf("unexpected evaluations: %#v", evaluations)
-	}
-
-	score := 80.0
-	reviewResponse := requestJSON(t, server, http.MethodPost, "/api/evaluations/"+evaluations[0].ID+"/review", `{"reviewer":"user","overrideStatus":"partial_success","overrideScore":80,"review":{"comment":"needs one more regression case"}}`)
-	if reviewResponse.Code != http.StatusCreated {
-		t.Fatalf("expected review status 201, got %d body=%s", reviewResponse.Code, reviewResponse.Body.String())
-	}
-	var review catalog.EvaluationReview
-	decodeJSON(t, reviewResponse, &review)
-	if review.OverrideScore == nil || *review.OverrideScore != score || review.OverrideStatus != "partial_success" {
-		t.Fatalf("unexpected review: %#v", review)
-	}
-
-	var summary catalog.EvaluationSummary
-	getJSON(t, server, "/api/evaluations/summary", &summary)
-	if summary.TotalRuns != 1 || summary.EvaluatedRuns != 1 || len(summary.WorkflowMetrics) != 1 {
-		t.Fatalf("unexpected summary: %#v", summary)
-	}
-	if len(summary.DimensionStats) == 0 {
-		t.Fatalf("expected agent/model/rules dimension stats, got %#v", summary)
-	}
-
-	rebuildResponse := requestJSON(t, server, http.MethodPost, "/api/learning-cases/rebuild-index", "")
-	if rebuildResponse.Code != http.StatusOK {
-		t.Fatalf("expected rebuild index status 200, got %d body=%s", rebuildResponse.Code, rebuildResponse.Body.String())
-	}
-	var cases []catalog.LearningCase
-	getJSON(t, server, "/api/learning-cases", &cases)
-	if len(cases) != 1 || cases[0].CaseType != "success" {
-		t.Fatalf("expected archived success learning case, got %#v", cases)
-	}
-	var hits []catalog.LearningCaseHit
-	getJSON(t, server, "/api/learning-cases/search?q=panic", &hits)
-	if len(hits) != 1 || hits[0].Case.ID != cases[0].ID {
-		t.Fatalf("expected learning case search hit, got %#v", hits)
-	}
-}
-
-func TestTaskRunsEndpointAcceptsWorkflowSubmitterPayload(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), nil, defaultLocalDirectoryPicker{}, evaluationStore).(*Server)
-
-	response := requestJSON(t, server, http.MethodPost, "/api/task-runs", `{
-		"projectId":"btd-client",
-		"workflowTemplateId":"unity-ui-feature-development",
-		"workflowCopyId":"copy-123",
-		"workflowType":"ui-feature-development",
-		"taskTitle":"Implement shop popup",
-		"submittedStatus":"success",
-		"context":{"agent":"unity-ui-developer","model":"gpt-5.4","rules":["unity-00-routing"],"skills":["wf-unity-ui-feature"],"tools":["unity-mcp"]},
-		"metrics":{"toolCallCount":12,"nodeCount":3},
-		"evidence":{"summary":"workflow submitter auto-uploaded result","verification":{"hasVerification":true,"passed":true}}
-	}`)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("expected workflow submitter payload status 201, got %d body=%s", response.Code, response.Body.String())
-	}
-	var created catalog.TaskRun
-	decodeJSON(t, response, &created)
-	if created.ProjectID != "btd-client" || created.WorkflowType != "ui-feature-development" || created.WorkflowCopyID != "copy-123" {
-		t.Fatalf("unexpected created run: %#v", created)
-	}
-}
-
-func TestWorkflowRunnerEndpointsStartAndCompleteSubmitTaskRun(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), nil, defaultLocalDirectoryPicker{}, evaluationStore)
-
-	startReq := httptest.NewRequest(http.MethodPost, "/api/workflow-runs/start", strings.NewReader(`{
-		"projectId":"btd-client",
-		"workflowTemplateId":"ui-feature-development",
-		"workflowType":"ui-feature-development",
-		"taskTitle":"Implement popup",
-		"context":{"agent":"unity-ui-developer"}
-	}`))
-	startReq.Header.Set("Content-Type", "application/json")
-	startReq.Header.Set("Session-Id", "sess-workflow-1")
-	start := httptest.NewRecorder()
-	server.ServeHTTP(start, startReq)
-	if start.Code != http.StatusCreated {
-		t.Fatalf("expected workflow start status 201, got %d body=%s", start.Code, start.Body.String())
-	}
-	var started struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-	}
-	decodeJSON(t, start, &started)
-	if started.ID == "" || started.Status != "running" {
-		t.Fatalf("unexpected started run: %#v", started)
-	}
-
-	complete := requestJSON(t, server, http.MethodPost, "/api/workflow-runs/"+started.ID+"/complete", `{
-		"submittedStatus":"success",
-		"evidence":{"summary":"workflow completed"}
-	}`)
-	if complete.Code != http.StatusOK {
-		t.Fatalf("expected workflow complete status 200, got %d body=%s", complete.Code, complete.Body.String())
-	}
-	var finished struct {
-		Run struct {
-			Status    string `json:"status"`
-			TaskRunID string `json:"taskRunId"`
-		} `json:"run"`
-		TaskRun catalog.TaskRun `json:"taskRun"`
-	}
-	decodeJSON(t, complete, &finished)
-	if finished.Run.Status != "completed" || finished.Run.TaskRunID == "" || finished.TaskRun.WorkflowType != "ui-feature-development" {
-		t.Fatalf("unexpected workflow completion payload: %#v", finished)
-	}
-}
-
-func TestEvaluationProjectProposalAndStatisticsEndpoints(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), nil, defaultLocalDirectoryPicker{}, evaluationStore)
-
-	weakResponse := requestJSON(t, server, http.MethodPost, "/api/task-runs", `{
-		"projectId":"sample",
-		"workflowTemplateId":"research",
-		"workflowType":"research",
-		"taskTitle":"research model routing",
-		"submittedStatus":"partial_success",
-		"context":{"agent":"oracle","model":"deepseek-v4-flash","rules":[]},
-		"metrics":{"errorCount":1},
-		"evidence":{"contextMissing":true}
-	}`)
-	if weakResponse.Code != http.StatusCreated {
-		t.Fatalf("expected weak task run status 201, got %d body=%s", weakResponse.Code, weakResponse.Body.String())
-	}
-	if response := requestJSON(t, server, http.MethodPost, "/api/evaluations/run-pending", ""); response.Code != http.StatusOK {
-		t.Fatalf("expected run pending status 200, got %d", response.Code)
-	}
-
-	var projects catalog.EvaluationProjectsResponse
-	getJSON(t, server, "/api/evaluation/projects", &projects)
-	if len(projects.Projects) != 1 || projects.Projects[0].ProjectID != "sample" || projects.Projects[0].ProposalCount != 0 {
-		t.Fatalf("expected sample project health without auto proposals, got %#v", projects)
-	}
-
-	var proposals catalog.EvaluationProposalsResponse
-	getJSON(t, server, "/api/evaluation/proposals?projectId=sample&status=pending", &proposals)
-	if len(proposals.Items) != 0 {
-		t.Fatalf("expected no auto proposals in objective evaluation mode, got %#v", proposals)
-	}
-
-	var failed catalog.StatisticsTasksResponse
-	getJSON(t, server, "/api/statistics/tasks?view=failed&range=all", &failed)
-	if len(failed.Items) != 0 {
-		t.Fatalf("partial success should not appear in failed view, got %#v", failed)
-	}
-	var low catalog.StatisticsTasksResponse
-	getJSON(t, server, "/api/statistics/tasks?view=low_scored&range=all", &low)
-	if len(low.Items) != 1 || low.Items[0].ProjectID != "sample" || low.Items[0].EvaluationID == "" || low.Items[0].Agent != "oracle" {
-		t.Fatalf("expected low scored task view joined with run metadata, got %#v", low)
 	}
 }
 
@@ -541,7 +327,7 @@ func TestProjectCodeGraphEnsureEndpoint(t *testing.T) {
 func TestTemplateEndpoints(t *testing.T) {
 	server := NewServer()
 
-	for _, path := range []string{"/api/templates/agents", "/api/templates/rules", "/api/templates/skills", "/api/templates/workflows"} {
+	for _, path := range []string{"/api/templates/agents", "/api/templates/rules", "/api/templates/skills"} {
 		var items []struct {
 			ID      string   `json:"id"`
 			Kind    string   `json:"kind"`
@@ -550,38 +336,24 @@ func TestTemplateEndpoints(t *testing.T) {
 		}
 		getJSON(t, server, path, &items)
 		if len(items) == 0 {
+			// The library ships no role agents; rules and skills must still be present.
+			if path == "/api/templates/agents" {
+				continue
+			}
 			t.Fatalf("expected template items for %s", path)
 		}
 		if items[0].ID == "" || items[0].Kind == "" || items[0].Version == 0 {
 			t.Fatalf("expected template identity fields for %s, got %#v", path, items[0])
 		}
 	}
+	retired := requestJSON(t, server, http.MethodGet, "/api/templates/workflows", "")
+	if retired.Code != http.StatusNotFound {
+		t.Fatalf("expected retired workflow template endpoint to return 404, got %d", retired.Code)
+	}
 }
 
 func TestTemplateEndpointsExposePlanMetadata(t *testing.T) {
 	server := NewServer()
-
-	var agents []struct {
-		ID            string   `json:"id"`
-		ModelTier     string   `json:"modelTier"`
-		RulesCount    int      `json:"rulesCount"`
-		SkillsCount   int      `json:"skillsCount"`
-		RelatedRules  []string `json:"relatedRules"`
-		RelatedSkills []string `json:"relatedSkills"`
-		Tools         []string `json:"tools"`
-		MCP           []string `json:"mcp"`
-		Content       string   `json:"content"`
-	}
-	getJSON(t, server, "/api/templates/agents", &agents)
-	if agents[0].ModelTier == "" || agents[0].RulesCount == 0 || agents[0].SkillsCount == 0 {
-		t.Fatalf("expected agent card metadata, got %#v", agents[0])
-	}
-	if len(agents[0].RelatedRules) == 0 || len(agents[0].RelatedSkills) == 0 || len(agents[0].Tools) == 0 || len(agents[0].MCP) == 0 {
-		t.Fatalf("expected agent drawer relationships and tools, got %#v", agents[0])
-	}
-	if agents[0].Content == "" {
-		t.Fatal("expected agent concrete content")
-	}
 
 	var rules []struct {
 		ID          string   `json:"id"`
@@ -601,8 +373,8 @@ func TestTemplateEndpointsExposePlanMetadata(t *testing.T) {
 		SourcePaths      []string `json:"sourcePaths"`
 	}
 	getJSON(t, server, "/api/templates/skills", &skills)
-	if len(skills[0].ApplicableAgents) == 0 || skills[0].Content == "" || len(skills[0].SourcePaths) == 0 {
-		t.Fatalf("expected skill applicable agents and package content, got %#v", skills[0])
+	if skills[0].Content == "" || len(skills[0].SourcePaths) == 0 {
+		t.Fatalf("expected skill package content and source paths, got %#v", skills[0])
 	}
 }
 
@@ -658,18 +430,9 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 	}
 	getJSON(t, server, "/api/templates/agents", &agents)
 	assertTemplateIDs(t, "agents", agents, []string{
-		"debugger", "gatekeeper", "hephaestus", "librarian", "oracle", "prometheus",
-		"quick", "reviewer-logic", "reviewer-perf", "reviewer-security", "sisyphus", "worker",
-		"workflow-evaluator", "learning-curator", "model-arbiter",
-		"unity-debugger", "unity-bugfix-developer", "unity-bugfix-reviewer", "unity-logic-developer", "unity-logic-reviewer", "unity-ui-developer",
-		"unity-asset-safety-evaluator", "unity-regression-evaluator", "unity-workflow-evaluator",
-		"dotnet-developer", "dotnet-debugger", "dotnet-reviewer",
 	})
 	for _, agent := range agents {
 		displayName := "go-" + agent.ID
-		if strings.HasPrefix(agent.ID, "unity-") || strings.HasPrefix(agent.ID, "dotnet-") {
-			displayName = agent.ID
-		}
 		if agent.Name != displayName || agent.Slug != displayName {
 			t.Fatalf("expected agent template identity to preserve go- filename prefix, got %#v", agent)
 		}
@@ -693,10 +456,9 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 	}
 	getJSON(t, server, "/api/templates/rules", &rules)
 	assertTemplateIDs(t, "rules", rules, []string{
-		"00-routing", "01-communication", "02-safety", "03-project-model", "04-task-decomposition", "knowledge-retrieval", "project-agents",
-		"uiarchitect-asset-safety", "uiarchitect-editor-runtime-boundary", "uiarchitect-generated-safety", "uiarchitect-portability",
-		"unity-00-routing", "unity-01-project-model", "unity-id-bugfix-safety", "unity-id-logic-mod-safety", "unity-id-ui-safety",
-		"dotnet-00-routing", "dotnet-01-project-model", "dotnet-02-runtime-safety", "dotnet-03-library-compatibility",
+		"01-communication", "02-safety", "go-coding", "knowledge-retrieval", "project-agents",
+		"unity-01-project-model", "unity-id-bugfix-safety", "unity-id-logic-mod-safety", "unity-id-ui-safety",
+		"dotnet-01-project-model", "dotnet-02-runtime-safety", "dotnet-03-library-compatibility",
 	})
 	for _, rule := range rules {
 		displayName := strings.TrimSuffix(filepath.Base(rule.SourcePaths[0]), ".md")
@@ -721,11 +483,8 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 	}
 	getJSON(t, server, "/api/templates/skills", &skills)
 	assertTemplateIDs(t, "skills", skills, []string{
-		"coding-rules",
-		"review-feedback", "testing",
-		"nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance", "nexus-evaluation-review", "nexus-taskrun-submit",
-		"unity-mcp-skill", "unity-testing", "unity-asset-safety", "unity-debugger", "unity-bugfix-developer", "unity-bugfix-review", "unity-logic-developer", "unity-logic-review", "unity-ui-developer", "unity-ui-resolver",
-		"dotnet-development", "dotnet-testing", "dotnet-dependency-safety",
+		"review-feedback",
+		"nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance",
 	})
 	for _, skill := range skills {
 		if strings.HasPrefix(skill.SourcePaths[0], "templates/.claude/skills/go-") {
@@ -738,56 +497,6 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 		}
 	}
 
-	var workflows []struct {
-		ID          string   `json:"id"`
-		Name        string   `json:"name"`
-		Slug        string   `json:"slug"`
-		Entry       string   `json:"entry"`
-		Source      string   `json:"source"`
-		SourcePaths []string `json:"sourcePaths"`
-		Content     string   `json:"content"`
-	}
-	getJSON(t, server, "/api/templates/workflows", &workflows)
-	assertTemplateIDs(t, "workflows", workflows, []string{
-		"feature-development", "bugfix", "code-review", "design",
-		"research", "commit-gate", "lark-integration", "subagent-driven-development",
-		"bug-investigation", "logic-modification", "ui-feature-development", "ui-quick",
-		"dotnet-feature-development", "dotnet-bugfix", "dotnet-code-review",
-	})
-	unityWorkflowIDs := map[string]bool{
-		"bug-investigation":      true,
-		"logic-modification":     true,
-		"ui-feature-development": true,
-		"ui-quick":               true,
-	}
-	dotNetWorkflowIDs := map[string]bool{
-		"dotnet-feature-development": true,
-		"dotnet-bugfix":              true,
-		"dotnet-code-review":         true,
-	}
-	for _, workflow := range workflows {
-		if strings.HasPrefix(workflow.Entry, "templates/.claude/workflows/go-") {
-			displayName := "go-" + workflow.ID
-			if workflow.Name != displayName || workflow.Slug != displayName {
-				t.Fatalf("expected workflow template identity to preserve go- filename prefix, got %#v", workflow)
-			}
-		}
-		if workflow.Entry == "" || !strings.HasPrefix(workflow.Entry, "templates/.claude/workflows/") || !strings.HasSuffix(workflow.Entry, ".md") {
-			t.Fatalf("expected workflow entry to be copied markdown under templates/workflows, got %#v", workflow)
-		}
-		routingPath := "templates/.claude/rules/go-00-routing.md"
-		if unityWorkflowIDs[workflow.ID] {
-			routingPath = "templates/.claude/rules/unity-00-routing.md"
-		} else if dotNetWorkflowIDs[workflow.ID] {
-			routingPath = "templates/.claude/rules/dotnet-00-routing.md"
-		}
-		if workflow.Source != "Expanded workflow markdown" || workflow.Content == "" || !containsString(workflow.SourcePaths, routingPath) {
-			t.Fatalf("expected btd workflow content and routing lineage, got %#v", workflow)
-		}
-		if !containsString(workflow.SourcePaths, workflow.Entry) {
-			t.Fatalf("expected workflow source paths to include copied markdown entry, got %#v", workflow)
-		}
-	}
 }
 
 func TestTemplateCrudEndpoints(t *testing.T) {
@@ -878,44 +587,6 @@ func TestProjectCopySyncAndDetachEndpoints(t *testing.T) {
 	decodeJSON(t, detachResponse, &detached)
 	if detached.Status != "detached" || detached.Origin != nil {
 		t.Fatalf("unexpected detached copy: %#v", detached)
-	}
-}
-
-func TestProjectCopyFromTemplateEndpoint(t *testing.T) {
-	root := t.TempDir()
-	templateRoot := t.TempDir()
-	templateMarkdown := filepath.Join(templateRoot, "workflows", "go-bugfix.md")
-	templateGraph := filepath.Join(templateRoot, "workflows", "go-bugfix.graph.json")
-	writeHTTPTestFile(t, templateRoot, "workflows/go-bugfix.md", "# go-bugfix\n")
-	writeHTTPTestFile(t, templateRoot, "workflows/go-bugfix.graph.json", `{"id":"bugfix","name":"bugfix","nodes":[],"edges":[]}`+"\n")
-
-	store := catalog.NewStoreFromData(catalog.BootstrapData{
-		TemplateLibrary: catalog.TemplateLibrary{
-			Workflows: []catalog.TemplateItem{{
-				ID:      "bugfix",
-				Kind:    "workflow",
-				Name:    "bugfix",
-				Version: 1,
-				Entry:   templateMarkdown,
-				Files:   []string{templateMarkdown, templateGraph},
-			}},
-		},
-		Projects:          []catalog.Project{{ID: "sample", Name: "sample", Path: root, LocalPath: root}},
-		ProjectConfigSets: map[string][]catalog.ProjectCopy{"sample": {}},
-	}, nil, nil)
-	server := NewServerWithStore(store)
-
-	response := requestJSON(t, server, http.MethodPost, "/api/projects/sample/config/from-template", `{"kind":"workflow","templateId":"bugfix"}`)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("expected add from template status 201, got %d", response.Code)
-	}
-	var copy catalog.ProjectCopy
-	decodeJSON(t, response, &copy)
-	if copy.Kind != "workflow" || copy.Status != "synced" || copy.Path != ".claude/workflows/go-bugfix.md" {
-		t.Fatalf("unexpected project copy from template: %#v", copy)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".claude", "workflows", "go-bugfix.graph.json")); err != nil {
-		t.Fatalf("expected workflow graph to be written: %v", err)
 	}
 }
 
@@ -1059,298 +730,6 @@ func TestProjectTemplateSyncEndpoint(t *testing.T) {
 	missing := requestJSON(t, NewServerWithStore(store), http.MethodPost, "/api/projects/missing/template-sync", "")
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("expected missing project 404, got %d", missing.Code)
-	}
-}
-
-func TestWorkflowEndpoints(t *testing.T) {
-	server := NewServer()
-
-	var workflows []struct {
-		ID        string `json:"id"`
-		NodeCount int    `json:"nodeCount"`
-		EdgeCount int    `json:"edgeCount"`
-	}
-	getJSON(t, server, "/api/workflows", &workflows)
-	if len(workflows) == 0 {
-		t.Fatal("expected workflows")
-	}
-	if workflows[0].NodeCount == 0 || workflows[0].EdgeCount == 0 {
-		t.Fatalf("expected workflow graph counts, got %#v", workflows[0])
-	}
-
-	var graph struct {
-		ID    string `json:"id"`
-		Nodes []struct {
-			ID       string `json:"id"`
-			Type     string `json:"type"`
-			Category string `json:"category"`
-		} `json:"nodes"`
-		Edges []struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		} `json:"edges"`
-	}
-	getJSON(t, server, "/api/workflows/code-review", &graph)
-	if len(graph.Nodes) == 0 || len(graph.Edges) == 0 {
-		t.Fatalf("expected workflow graph, got %#v", graph)
-	}
-	if graph.Nodes[0].Category == "" {
-		t.Fatalf("expected node category, got %#v", graph.Nodes[0])
-	}
-}
-
-func TestWorkflowCrudEndpoints(t *testing.T) {
-	server := NewServer()
-
-	createResponse := requestJSON(t, server, http.MethodPost, "/api/workflows", `{"name":"release guard","summary":"Review release checklist.","trigger":"manual"}`)
-	if createResponse.Code != http.StatusCreated {
-		t.Fatalf("expected create workflow status 201, got %d", createResponse.Code)
-	}
-
-	var created struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		NodeCount int    `json:"nodeCount"`
-	}
-	decodeJSON(t, createResponse, &created)
-	if created.ID == "" || created.Name != "release guard" || created.NodeCount == 0 {
-		t.Fatalf("unexpected created workflow: %#v", created)
-	}
-
-	updateResponse := requestJSON(t, server, http.MethodPut, "/api/workflows/"+created.ID, `{"summary":"Updated release checklist.","status":"ready"}`)
-	if updateResponse.Code != http.StatusOK {
-		t.Fatalf("expected update workflow status 200, got %d", updateResponse.Code)
-	}
-
-	var updated struct {
-		ID      string `json:"id"`
-		Status  string `json:"status"`
-		Summary string `json:"summary"`
-	}
-	decodeJSON(t, updateResponse, &updated)
-	if updated.Status != "ready" || updated.Summary != "Updated release checklist." {
-		t.Fatalf("unexpected updated workflow: %#v", updated)
-	}
-
-	deleteResponse := requestJSON(t, server, http.MethodDelete, "/api/workflows/"+created.ID, "")
-	if deleteResponse.Code != http.StatusNoContent {
-		t.Fatalf("expected delete workflow status 204, got %d", deleteResponse.Code)
-	}
-}
-
-func TestWorkflowGraphUpdateEndpoint(t *testing.T) {
-	server := NewServer()
-
-	graphBody := `{
-		"id":"code-review",
-		"name":"$wf-go-review 代码审核",
-		"nodes":[
-			{"id":"trigger","type":"input","category":"event","label":"$wf-go-review","agent":"-","detail":"start","x":80,"y":120},
-			{"id":"review","type":"agent","category":"action","label":"reviewer","agent":"reviewer-logic","detail":"review diff","x":360,"y":120}
-		],
-		"edges":[{"from":"trigger","to":"review","label":"diff"}]
-	}`
-
-	updateResponse := requestJSON(t, server, http.MethodPut, "/api/workflows/code-review/graph", graphBody)
-	if updateResponse.Code != http.StatusOK {
-		t.Fatalf("expected update graph status 200, got %d", updateResponse.Code)
-	}
-
-	var updated struct {
-		ID    string `json:"id"`
-		Nodes []struct {
-			ID string `json:"id"`
-			X  int    `json:"x"`
-		} `json:"nodes"`
-		Edges []struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		} `json:"edges"`
-	}
-	decodeJSON(t, updateResponse, &updated)
-	if updated.ID != "code-review" || len(updated.Nodes) != 2 || updated.Nodes[1].X != 360 || len(updated.Edges) != 1 {
-		t.Fatalf("unexpected updated graph: %#v", updated)
-	}
-
-	var summary []struct {
-		ID        string `json:"id"`
-		NodeCount int    `json:"nodeCount"`
-		EdgeCount int    `json:"edgeCount"`
-	}
-	getJSON(t, server, "/api/workflows", &summary)
-	for _, workflow := range summary {
-		if workflow.ID == "code-review" {
-			if workflow.NodeCount != 2 || workflow.EdgeCount != 1 {
-				t.Fatalf("expected graph counts to update summary, got %#v", workflow)
-			}
-			return
-		}
-	}
-	t.Fatalf("expected code-review workflow in summary, got %#v", summary)
-}
-
-func TestProjectWorkflowGraphEndpointPersistsProjectGraph(t *testing.T) {
-	root := t.TempDir()
-	writeHTTPTestFile(t, root, ".claude/workflows/go-feature-development.md", "workflow markdown")
-	writeHTTPTestFile(t, root, ".claude/workflows/go-feature-development.graph.json", `{"id":"go-feature-development","name":"feature graph","nodes":[{"id":"start","type":"input","category":"event","label":"start","agent":"-","detail":"begin","x":10,"y":20}],"edges":[]}`)
-
-	store := catalog.NewStoreFromData(
-		catalog.BootstrapData{
-			Projects: []catalog.Project{{ID: "sample", Name: "sample", Path: root}},
-			ProjectConfigSets: map[string][]catalog.ProjectCopy{
-				"sample": {{
-					ID:           "proj_workflow_sample_go_feature_development",
-					Kind:         "workflow",
-					Name:         "feature-development",
-					LocalVersion: 1,
-					SyncMode:     "manual",
-					Status:       "synced",
-					Path:         ".claude/workflows/go-feature-development.md",
-					Origin:       &catalog.Origin{TemplateID: "feature-development", BaseVersion: 1, BaseHash: "sha256:test"},
-				}},
-			},
-		},
-		nil,
-		map[string]catalog.WorkflowGraph{
-			"feature-development": {
-				ID:    "feature-development",
-				Name:  "template graph",
-				Nodes: []catalog.WorkflowNode{{ID: "template", Type: "input", Category: "event", Label: "template", Agent: "-", Detail: "template", X: 1, Y: 2}},
-			},
-		},
-	)
-	server := NewServerWithStore(store)
-
-	var loaded struct {
-		ID    string `json:"id"`
-		Nodes []struct {
-			ID string `json:"id"`
-			X  int    `json:"x"`
-		} `json:"nodes"`
-	}
-	getJSON(t, server, "/api/projects/sample/config/proj_workflow_sample_go_feature_development/graph", &loaded)
-	if loaded.ID != "go-feature-development" || loaded.Nodes[0].X != 10 {
-		t.Fatalf("expected project graph loaded from workflow graph file, got %#v", loaded)
-	}
-
-	updateResponse := requestJSON(t, server, http.MethodPut, "/api/projects/sample/config/proj_workflow_sample_go_feature_development/graph", `{
-		"id":"go-feature-development",
-		"name":"feature graph",
-		"nodes":[
-			{"id":"start","type":"input","category":"event","label":"start","agent":"-","detail":"begin","x":120,"y":20},
-			{"id":"worker","type":"agent","category":"action","label":"worker","agent":"worker","detail":"work","x":360,"y":20}
-		],
-		"edges":[{"from":"start","to":"worker","label":"next"}]
-	}`)
-	if updateResponse.Code != http.StatusOK {
-		t.Fatalf("expected project graph update status 200, got %d", updateResponse.Code)
-	}
-
-	var updated struct {
-		Nodes []struct {
-			ID string `json:"id"`
-			X  int    `json:"x"`
-		} `json:"nodes"`
-		Edges []struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		} `json:"edges"`
-	}
-	decodeJSON(t, updateResponse, &updated)
-	if len(updated.Nodes) != 2 || updated.Nodes[0].X != 120 || len(updated.Edges) != 1 {
-		t.Fatalf("unexpected project graph update response: %#v", updated)
-	}
-
-	var reloaded struct {
-		Nodes []struct {
-			ID string `json:"id"`
-			X  int    `json:"x"`
-		} `json:"nodes"`
-		Edges []struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		} `json:"edges"`
-	}
-	getJSON(t, server, "/api/projects/sample/config/proj_workflow_sample_go_feature_development/graph", &reloaded)
-	if len(reloaded.Nodes) != 2 || reloaded.Nodes[0].X != 120 || len(reloaded.Edges) != 1 {
-		t.Fatalf("expected updated project graph to persist, got %#v", reloaded)
-	}
-}
-
-func TestProjectWorkflowCreateAndDeleteEndpoints(t *testing.T) {
-	root := t.TempDir()
-	store := catalog.NewStoreFromData(
-		catalog.BootstrapData{
-			Projects:          []catalog.Project{{ID: "sample", Name: "sample", Path: root}},
-			ProjectConfigSets: map[string][]catalog.ProjectCopy{"sample": {}},
-		},
-		nil,
-		nil,
-	)
-	server := NewServerWithStore(store)
-
-	createResponse := requestJSON(t, server, http.MethodPost, "/api/projects/sample/config/workflows", `{"name":"Release Guard","summary":"Project release checklist.","trigger":"manual"}`)
-	if createResponse.Code != http.StatusCreated {
-		t.Fatalf("expected create project workflow status 201, got %d", createResponse.Code)
-	}
-	var created struct {
-		Copy struct {
-			ID     string      `json:"id"`
-			Kind   string      `json:"kind"`
-			Origin interface{} `json:"origin"`
-			Path   string      `json:"path"`
-		} `json:"copy"`
-		Graph struct {
-			ID    string        `json:"id"`
-			Nodes []interface{} `json:"nodes"`
-		} `json:"graph"`
-	}
-	decodeJSON(t, createResponse, &created)
-	if created.Copy.ID == "" || created.Copy.Kind != "workflow" || created.Copy.Origin != nil || created.Graph.ID != "release-guard" {
-		t.Fatalf("unexpected created project workflow response: %#v", created)
-	}
-
-	deleteResponse := requestJSON(t, server, http.MethodDelete, "/api/projects/sample/config/"+created.Copy.ID, "")
-	if deleteResponse.Code != http.StatusNoContent {
-		t.Fatalf("expected delete project workflow status 204, got %d", deleteResponse.Code)
-	}
-
-	missingGraph := requestJSON(t, server, http.MethodGet, "/api/projects/sample/config/"+created.Copy.ID+"/graph", "")
-	if missingGraph.Code != http.StatusNotFound {
-		t.Fatalf("expected deleted project workflow graph to be 404, got %d", missingGraph.Code)
-	}
-}
-
-func TestWorkflowDuplicateEndpoint(t *testing.T) {
-	server := NewServer()
-
-	response := requestJSON(t, server, http.MethodPost, "/api/workflows/code-review/duplicate", "")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("expected duplicate workflow status 201, got %d", response.Code)
-	}
-
-	var duplicated struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		NodeCount int    `json:"nodeCount"`
-		EdgeCount int    `json:"edgeCount"`
-	}
-	decodeJSON(t, response, &duplicated)
-	if duplicated.ID == "code-review" || duplicated.NodeCount != 10 || duplicated.EdgeCount != 12 {
-		t.Fatalf("unexpected duplicated workflow: %#v", duplicated)
-	}
-	if duplicated.Name == "" || duplicated.Name == "$wf-go-review 代码审核" {
-		t.Fatalf("expected duplicate name to identify copy, got %#v", duplicated)
-	}
-
-	var graph struct {
-		ID    string        `json:"id"`
-		Nodes []interface{} `json:"nodes"`
-		Edges []interface{} `json:"edges"`
-	}
-	getJSON(t, server, "/api/workflows/"+duplicated.ID, &graph)
-	if len(graph.Nodes) != duplicated.NodeCount || len(graph.Edges) != duplicated.EdgeCount {
-		t.Fatalf("expected duplicated graph counts, got workflow %#v graph %#v", duplicated, graph)
 	}
 }
 
@@ -2202,238 +1581,6 @@ func TestCodexModelProbeEndpointProbesCandidates(t *testing.T) {
 	}
 	if strings.Join(capturedModels, ",") != "gpt-5.6-luna,gpt-5.6-luna-preview" {
 		t.Fatalf("unexpected probed models: %#v", capturedModels)
-	}
-}
-
-func TestCodexRouterTokenUsageHeadersAttachToWorkflowCompletion(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"id":      "chatcmpl_token",
-			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "done"}}},
-			"usage": map[string]any{
-				"prompt_tokens":         100,
-				"completion_tokens":     20,
-				"total_tokens":          120,
-				"prompt_tokens_details": map[string]any{"cached_tokens": 60},
-			},
-		})
-	}))
-	defer upstream.Close()
-	router := codexrouter.NewService(codexrouter.Config{
-		DefaultModel: "deepseek-v4-pro",
-		Routes: []codexrouter.Route{{
-			ID:       "deepseek-v4-pro",
-			API:      "chat_completions",
-			BaseURL:  upstream.URL,
-			Model:    "deepseek-v4-pro",
-			AuthMode: "api_key",
-			APIKey:   "provider-key",
-		}},
-	})
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), router, defaultLocalDirectoryPicker{}, evaluationStore)
-
-	startReq := httptest.NewRequest(http.MethodPost, "/api/workflow-runs/start", strings.NewReader(`{"projectId":"sample","workflowType":"bugfix","workflowTemplateId":"bugfix"}`))
-	startReq.Header.Set("Content-Type", "application/json")
-	startReq.Header.Set("Session-Id", "sess-token-1")
-	start := httptest.NewRecorder()
-	server.ServeHTTP(start, startReq)
-	if start.Code != http.StatusCreated {
-		t.Fatalf("start workflow status=%d body=%s", start.Code, start.Body.String())
-	}
-	var started struct {
-		ID string `json:"id"`
-	}
-	decodeJSON(t, start, &started)
-
-	request := httptest.NewRequest(http.MethodPost, "/proxy/codex/v1/responses", strings.NewReader(`{"model":"deepseek-v4-pro","input":"hello","stream":false}`))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Session-Id", "sess-token-1")
-	request.Header.Set("X-Nexus-Workflow-Role", "worker")
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("proxy response status=%d body=%s", response.Code, response.Body.String())
-	}
-
-	complete := requestJSON(t, server, http.MethodPost, "/api/workflow-runs/"+started.ID+"/complete", `{"submittedStatus":"success"}`)
-	if complete.Code != http.StatusOK {
-		t.Fatalf("complete workflow status=%d body=%s", complete.Code, complete.Body.String())
-	}
-	var finished struct {
-		TaskRun catalog.TaskRun `json:"taskRun"`
-	}
-	decodeJSON(t, complete, &finished)
-	usage, ok := finished.TaskRun.Metrics["tokenUsage"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected token usage metric, got %#v", finished.TaskRun.Metrics)
-	}
-	if usage["workflowRunId"] != started.ID || int(usage["requestCount"].(float64)) != 1 || int(usage["totalTokens"].(float64)) != 120 {
-		t.Fatalf("unexpected token usage metric: %#v", usage)
-	}
-	routeMetrics, ok := finished.TaskRun.Metrics["routeMetrics"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected route metrics, got %#v", finished.TaskRun.Metrics)
-	}
-	if routeMetrics["workflowRunId"] != started.ID || int(routeMetrics["requestCount"].(float64)) != 1 || int(routeMetrics["successCount"].(float64)) != 1 {
-		t.Fatalf("unexpected route metrics: %#v", routeMetrics)
-	}
-	roles, ok := routeMetrics["roles"].(map[string]any)
-	if !ok || roles["worker"] == nil {
-		t.Fatalf("expected worker role route metrics, got %#v", routeMetrics)
-	}
-}
-
-func TestTaskRunSubmitEnrichesMetricsFromBoundSession(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	if err := evaluationStore.RecordTokenUsage(codexrouter.TokenUsageEvent{
-		WorkflowRunID: "wf_run_session_submit",
-		Role:          "worker",
-		Model:         "gpt-test",
-		InputTokens:   100,
-		OutputTokens:  20,
-		TotalTokens:   120,
-	}); err != nil {
-		t.Fatalf("record token usage: %v", err)
-	}
-	if err := evaluationStore.RecordWorkflowRouteEvent(codexrouter.WorkflowRouteEvent{
-		WorkflowRunID:  "wf_run_session_submit",
-		Role:           "worker",
-		Model:          "gpt-test",
-		StatusCode:     200,
-		DurationMS:     1500,
-		RequestBytes:   2048,
-		ToolCount:      3,
-		InputItemCount: 2,
-		ToolCallCount:  1,
-	}); err != nil {
-		t.Fatalf("record route event: %v", err)
-	}
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), nil, defaultLocalDirectoryPicker{}, evaluationStore).(*Server)
-	if err := server.sessionStore.Bind(catalog.ActiveWorkflowSession{
-		SessionID:     "sess-submit-1",
-		WorkflowRunID: "wf_run_session_submit",
-		ProjectID:     "sample",
-		WorkflowType:  "bugfix",
-		Status:        "active",
-	}); err != nil {
-		t.Fatalf("bind session: %v", err)
-	}
-
-	body := `{
-		"projectId":"sample",
-		"workflowType":"bugfix",
-		"submittedStatus":"success",
-		"metrics":{
-			"toolCallCount":7,
-			"tokenUsage":{"workflowRunId":"client_fake","requestCount":99},
-			"routeMetrics":{"workflowRunId":"client_fake","requestCount":99}
-		}
-	}`
-	request := httptest.NewRequest(http.MethodPost, "/api/task-runs", strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Session-Id", "sess-submit-1")
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("submit task run status=%d body=%s", response.Code, response.Body.String())
-	}
-	var run catalog.TaskRun
-	decodeJSON(t, response, &run)
-	if numberValueForHTTPTest(run.Metrics["toolCallCount"]) != 7 {
-		t.Fatalf("expected original tool metric to remain, got %#v", run.Metrics)
-	}
-	usage, ok := run.Metrics["tokenUsage"].(map[string]any)
-	if !ok || usage["workflowRunId"] != "wf_run_session_submit" || int(numberValueForHTTPTest(usage["requestCount"])) != 1 || int(numberValueForHTTPTest(usage["totalTokens"])) != 120 {
-		t.Fatalf("expected server token usage, got %#v", run.Metrics["tokenUsage"])
-	}
-	routeMetrics, ok := run.Metrics["routeMetrics"].(map[string]any)
-	if !ok || routeMetrics["workflowRunId"] != "wf_run_session_submit" || int(numberValueForHTTPTest(routeMetrics["requestCount"])) != 1 || int(numberValueForHTTPTest(routeMetrics["toolCallCount"])) != 1 {
-		t.Fatalf("expected server route metrics, got %#v", run.Metrics["routeMetrics"])
-	}
-	if _, ok, err := server.sessionStore.Lookup("sess-submit-1"); err != nil || ok {
-		t.Fatalf("expected session to be completed, ok=%v err=%v", ok, err)
-	}
-}
-
-func TestTaskRunSubmitEnrichesMetricsFromSessionTimeWindow(t *testing.T) {
-	evaluationStore, err := catalog.NewEvaluationStore(filepath.Join(t.TempDir(), "evaluation.json"))
-	if err != nil {
-		t.Fatalf("new evaluation store: %v", err)
-	}
-	if err := evaluationStore.RecordTokenUsage(codexrouter.TokenUsageEvent{
-		SessionID:    "sess-window-1",
-		Role:         "worker",
-		Model:        "gpt-window",
-		InputTokens:  80,
-		OutputTokens: 16,
-		TotalTokens:  96,
-		CreatedAt:    "2026-07-02T08:00:03Z",
-	}); err != nil {
-		t.Fatalf("record token usage: %v", err)
-	}
-	if err := evaluationStore.RecordTokenUsage(codexrouter.TokenUsageEvent{
-		SessionID:    "sess-window-1",
-		Role:         "worker",
-		Model:        "gpt-window",
-		InputTokens:  999,
-		OutputTokens: 1,
-		TotalTokens:  1000,
-		CreatedAt:    "2026-07-02T09:00:00Z",
-	}); err != nil {
-		t.Fatalf("record out-of-window token usage: %v", err)
-	}
-	if err := evaluationStore.RecordWorkflowRouteEvent(codexrouter.WorkflowRouteEvent{
-		SessionID:      "sess-window-1",
-		Role:           "worker",
-		Model:          "gpt-window",
-		StatusCode:     200,
-		DurationMS:     2500,
-		RequestBytes:   1024,
-		ToolCount:      4,
-		InputItemCount: 3,
-		ToolCallCount:  2,
-		CreatedAt:      "2026-07-02T08:00:04Z",
-	}); err != nil {
-		t.Fatalf("record route event: %v", err)
-	}
-	server := newServerWithOptions(catalog.NewStore(), catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{}), nil, defaultLocalDirectoryPicker{}, evaluationStore).(*Server)
-
-	body := `{
-		"projectId":"sample",
-		"workflowType":"bugfix",
-		"submittedStatus":"success",
-		"startedAt":"2026-07-02T08:00:00Z",
-		"endedAt":"2026-07-02T08:00:10Z",
-		"sessionId":"sess-window-1",
-		"metrics":{
-			"toolCallCount":7,
-			"tokenUsage":{"workflowRunId":"client_fake","requestCount":99},
-			"routeMetrics":{"workflowRunId":"client_fake","requestCount":99}
-		}
-	}`
-	request := httptest.NewRequest(http.MethodPost, "/api/task-runs", strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("submit task run status=%d body=%s", response.Code, response.Body.String())
-	}
-	var run catalog.TaskRun
-	decodeJSON(t, response, &run)
-	usage, ok := run.Metrics["tokenUsage"].(map[string]any)
-	if !ok || usage["sessionId"] != "sess-window-1" || int(numberValueForHTTPTest(usage["requestCount"])) != 1 || int(numberValueForHTTPTest(usage["totalTokens"])) != 96 {
-		t.Fatalf("expected session-window token usage, got %#v", run.Metrics["tokenUsage"])
-	}
-	routeMetrics, ok := run.Metrics["routeMetrics"].(map[string]any)
-	if !ok || routeMetrics["sessionId"] != "sess-window-1" || int(numberValueForHTTPTest(routeMetrics["requestCount"])) != 1 || int(numberValueForHTTPTest(routeMetrics["toolCallCount"])) != 2 {
-		t.Fatalf("expected session-window route metrics, got %#v", run.Metrics["routeMetrics"])
 	}
 }
 

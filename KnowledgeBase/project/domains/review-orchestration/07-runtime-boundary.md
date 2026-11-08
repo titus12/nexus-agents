@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "07 Multica、Reasonix、OpenCode 与 Nexus 边界"
+description: "Multica、Reasonix、OpenCode 与 Nexus 之间的运行时边界。"
+resource: KnowledgeBase/project/domains/review-orchestration/07-runtime-boundary.md
+tags: [review-orchestration, runtime, boundary]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 07 Multica、Reasonix、OpenCode 与 Nexus 边界
 
 ## 1. 当前本机运行边界

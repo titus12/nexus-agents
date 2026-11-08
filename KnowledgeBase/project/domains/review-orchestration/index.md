@@ -1,3 +1,19 @@
+---
+type: Domain
+title: "中书省与门下省方案审议机制"
+description: "中书省与门下省双阶段方案审议系统的适用范围、规范来源、章节导航和维护规则。"
+resource: KnowledgeBase/project/domains/review-orchestration/index.md
+tags: [review-orchestration, zhongshu, menxia, domain]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+routing:
+  aliases:
+    zh: [中书省, 门下省, 方案审议, 审议编排]
+    en: [review orchestration, zhongshu, menxia, plan review]
+  keywords:
+    zh: [Analyst, Solver, Critic, FSM, 冻结方案]
+    en: [analyst, solver, critic, fsm, frozen plan]
+---
 # 中书省与门下省方案审议机制
 
 ## 1. 适用范围

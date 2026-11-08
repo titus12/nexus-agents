@@ -2,8 +2,7 @@
 
 ## Scope and precedence
 
-This rule applies to every code-changing task, whether work is performed
-directly or through an explicitly selected `wf-*` workflow. It defines the
+This rule applies to every code-changing task. It defines the
 minimum test-design decision before production implementation. Language and
 framework skills may add commands and examples, but must not weaken this rule.
 

@@ -23,7 +23,7 @@ type TemplateLibrary struct {
 	Agents    []TemplateItem `json:"agents"`
 	Rules     []TemplateItem `json:"rules"`
 	Skills    []TemplateItem `json:"skills"`
-	Workflows []TemplateItem `json:"workflows"`
+	Workflows []TemplateItem `json:"-"`
 }
 
 type TemplateItem struct {
@@ -120,7 +120,7 @@ type ConfigSummary struct {
 	Agents    int `json:"agents"`
 	Rules     int `json:"rules"`
 	Skills    int `json:"skills"`
-	Workflows int `json:"workflows"`
+	Workflows int `json:"-"`
 }
 
 type ProjectCopy struct {
@@ -452,7 +452,10 @@ func (s *Store) ProjectConfigSet(projectID string, kind string) ([]ProjectCopy, 
 	}
 	copies := cloneProjectCopies(s.data.ProjectConfigSets[projectID])
 	if kind == "" {
-		return copies, true
+		return publicProjectCopies(copies), true
+	}
+	if strings.EqualFold(strings.TrimSpace(kind), "workflow") || strings.EqualFold(strings.TrimSpace(kind), "workflows") {
+		return nil, false
 	}
 
 	filtered := make([]ProjectCopy, 0, len(copies))
@@ -577,8 +580,6 @@ func (s *Store) templateByIDLocked(collection string, templateID string) (Templa
 		items = s.data.TemplateLibrary.Rules
 	case "skills":
 		items = s.data.TemplateLibrary.Skills
-	case "workflows":
-		items = s.data.TemplateLibrary.Workflows
 	default:
 		return TemplateItem{}, false
 	}
@@ -618,8 +619,6 @@ func (s *Store) templateForProjectCopyLocked(copy ProjectCopy) (TemplateItem, bo
 		items = s.data.TemplateLibrary.Rules
 	case "skill":
 		items = s.data.TemplateLibrary.Skills
-	case "workflow":
-		items = s.data.TemplateLibrary.Workflows
 	default:
 		return TemplateItem{}, false
 	}
@@ -1444,8 +1443,6 @@ func (s *Store) templateItemsLocked(kind string) (*[]TemplateItem, bool) {
 		return &s.data.TemplateLibrary.Rules, true
 	case "skills":
 		return &s.data.TemplateLibrary.Skills, true
-	case "workflows":
-		return &s.data.TemplateLibrary.Workflows, true
 	default:
 		return nil, false
 	}
@@ -1582,7 +1579,6 @@ func TemplateBootstrapData() BootstrapData {
 		Agents:    btdAgentTemplates(),
 		Rules:     btdRuleTemplates(),
 		Skills:    btdSkillTemplates(),
-		Workflows: btdWorkflowTemplates(),
 	})
 	return BootstrapData{
 		TemplateLibrary:   library,
@@ -1605,303 +1601,6 @@ func btdAgentTemplates() []TemplateItem {
 	}
 
 	specs := []agentSpec{
-		{
-			id:        "sisyphus",
-			summary:   "主编排者，负责复杂任务分析、拆解、多 agent 协调与最终综合。",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{"review-feedback"},
-			tools:     []string{"shell", "rg", "git", "task-dispatch"},
-			mcp:       []string{"codegraph"},
-			content:   "Phase 0-5 orchestration: 接收需求、分析模块、拆解角色任务、协调执行、综合结果并交付。",
-			updatedAt: "2026-06-20 10:00",
-		},
-		{
-			id:        "prometheus",
-			summary:   "战略规划角色，负责方案设计、架构决策、选型评估，开始实现前使用。",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{},
-			tools:     []string{"rg", "codegraph", "read-only-shell"},
-			mcp:       []string{"codegraph"},
-			content:   "Clarify -> read skills -> inspect project context -> compare 2-3 approaches -> hand off implementation plan.",
-			updatedAt: "2026-06-20 10:02",
-		},
-		{
-			id:        "hephaestus",
-			summary:   "深度工匠，负责端到端 feature 实现、多文件重构和完整功能开发。",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"coding-rules", "testing"},
-			tools:     []string{"shell", "apply_patch", "rg", "git"},
-			mcp:       []string{"codegraph"},
-			content:   "Read required skills, explore references with codegraph/rg, implement scoped changes, then run build and tests.",
-			updatedAt: "2026-06-20 10:04",
-		},
-		{
-			id:        "quick",
-			summary:   "快速修改角色，处理单文件修改、小 bug 修复和编译错误修复。",
-			model:     "gpt-5.6-luna",
-			effort:    "low",
-			skills:    []string{"coding-rules", "testing"},
-			tools:     []string{"shell", "apply_patch", "rg"},
-			mcp:       []string{"codegraph"},
-			content:   "Locate quickly, make the smallest safe edit, verify build; if scope grows, recommend hephaestus.",
-			updatedAt: "2026-06-20 10:06",
-		},
-		{
-			id:        "oracle",
-			summary:   "架构分析与复杂调试角色，负责深度代码追踪、复杂 bug 诊断和影响评估。",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{"coding-rules", "testing", "review-feedback"},
-			tools:     []string{"rg", "git", "codegraph"},
-			mcp:       []string{"codegraph"},
-			content:   "Evidence first: gather logs and call graph, form hypotheses, verify root cause, report file:line and impact.",
-			updatedAt: "2026-06-20 10:08",
-		},
-		{
-			id:        "debugger",
-			summary:   "日志优先 Bug 排查角色，低成本快速定位简单或中等 bug。",
-			model:     "gpt-5.6-luna",
-			effort:    "medium",
-			skills:    []string{"coding-rules", "testing"},
-			tools:     []string{"rg", "git"},
-			mcp:       []string{"codegraph"},
-			content:   "Use logs and stack traces first, keep grep/read budget small, then conclude or escalate to oracle.",
-			updatedAt: "2026-06-20 10:10",
-		},
-		{
-			id:        "librarian",
-			summary:   "文档查询角色，负责查 API 用法、框架文档和第三方库使用方式。",
-			model:     "gpt-5.6-luna",
-			effort:    "medium",
-			skills:    []string{},
-			tools:     []string{"rg", "web", "context7"},
-			mcp:       []string{"codegraph"},
-			content:   "Check project-local docs first, then external docs when needed; return code examples, parameters, and caveats.",
-			updatedAt: "2026-06-20 10:12",
-		},
-		{
-			id:        "worker",
-			summary:   "任务执行工人，接收明确子任务并完成函数、样板代码或重复性修改。",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"coding-rules", "testing"},
-			tools:     []string{"shell", "apply_patch", "rg"},
-			mcp:       []string{"codegraph"},
-			content:   "Execute bounded instructions, follow local patterns, verify the assigned slice, and ask when context is insufficient.",
-			updatedAt: "2026-06-20 10:14",
-		},
-		{
-			id:        "reviewer-logic",
-			summary:   "逻辑正确性审核角色，聚焦空指针、边界条件、并发安全、事务完整性和错误处理。",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{"coding-rules", "testing", "review-feedback"},
-			tools:     []string{"rg", "git", "codegraph"},
-			mcp:       []string{"codegraph"},
-			content:   "Review only logic correctness. Trace callers, inspect state transitions, and rank concrete findings by severity.",
-			updatedAt: "2026-06-20 10:16",
-		},
-		{
-			id:        "reviewer-perf",
-			summary:   "性能审核角色，聚焦 N+1、goroutine 泄漏、内存分配、锁粒度和缓存缺失。",
-			model:     "gpt-5.4",
-			effort:    "medium",
-			skills:    []string{"coding-rules", "testing"},
-			tools:     []string{"rg", "git", "codegraph"},
-			mcp:       []string{"codegraph"},
-			content:   "Review hot paths, loops, allocations, actor calls, locks, and config lookup patterns.",
-			updatedAt: "2026-06-20 10:18",
-		},
-		{
-			id:        "reviewer-security",
-			summary:   "安全审核角色，从攻击者视角检查越权、输入验证、耗尽、泄露、注入和重放风险。",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{"coding-rules", "review-feedback"},
-			tools:     []string{"rg", "git", "codegraph"},
-			mcp:       []string{"codegraph"},
-			content:   "Trace data flow from inputs through auth, economy, persistence, and side effects; report exploitable risks only.",
-			updatedAt: "2026-06-20 10:20",
-		},
-		{
-			id:        "gatekeeper",
-			summary:   "提交门禁角色，提交前扫描 diff 并生成高风险清单，必要时要求用户确认。",
-			model:     "gpt-5.6-luna",
-			effort:    "medium",
-			skills:    []string{"coding-rules", "review-feedback"},
-			tools:     []string{"git", "rg"},
-			mcp:       []string{"codegraph"},
-			content:   "Scan staged or working-tree diff for destructive, auth, currency, goroutine, lock, and ignored-error risks.",
-			updatedAt: "2026-06-20 10:22",
-		},
-		{
-			id:        "workflow-evaluator",
-			summary:   "工作流评估入口角色，负责读取 Task Run Evidence，按 rubric 生成归因矩阵和质量评分。",
-			model:     "gpt-5.6-luna",
-			effort:    "high",
-			skills:    []string{"review-feedback"},
-			tools:     []string{"evaluation-store", "chromem-go", "model-policy"},
-			mcp:       []string{"codegraph"},
-			content:   "Balance accuracy and cost: run deterministic scoring first, use gpt-5.4 for high-risk analysis, and escalate to gpt-5.6-terra only for failed or low-confidence cases.",
-			updatedAt: "2026-06-23 15:40",
-		},
-		{
-			id:        "learning-curator",
-			summary:   "学习案例整理角色，负责把高分成功和代表性失败任务压缩为可检索 learning case。",
-			model:     "gpt-5.6-luna",
-			effort:    "medium",
-			skills:    []string{"review-feedback"},
-			tools:     []string{"chromem-go", "evaluation-store"},
-			mcp:       []string{},
-			content:   "Extract concise case summaries, successful paths, component combinations, tags, and retention class for future retrieval.",
-			updatedAt: "2026-06-23 15:41",
-		},
-		{
-			id:        "model-arbiter",
-			summary:   "模型评估仲裁角色，在多模型评估分歧或低置信度时判断准确性与成本取舍。",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{"review-feedback"},
-			tools:     []string{"model-policy", "evaluation-store"},
-			mcp:       []string{},
-			content:   "Use gpt-5.6-terra as the default arbiter for failed, low-confidence, high-risk, or recurring cross-project cases.",
-			updatedAt: "2026-06-23 15:42",
-		},
-		{
-			id:        "dotnet-developer",
-			summary:   ".NET class-library and hosted-service implementation role for focused compatible changes with build and test evidence.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"dotnet-development", "dotnet-testing", "dotnet-dependency-safety"},
-			tools:     []string{"shell", "apply_patch", "rg", "git"},
-			mcp:       []string{"codegraph"},
-			content:   "Inspect existing SDK and project conventions, implement the smallest compatible change, and report actual build and test evidence.",
-			updatedAt: "2026-07-28 12:00",
-		},
-		{
-			id:        "dotnet-debugger",
-			summary:   ".NET debugger for build, test, runtime, configuration, concurrency, and cancellation failures.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"dotnet-development", "dotnet-testing"},
-			tools:     []string{"shell", "apply_patch", "rg", "git"},
-			mcp:       []string{"codegraph"},
-			content:   "Reproduce first, collect root-cause evidence, make the smallest compatible correction, and verify the regression path.",
-			updatedAt: "2026-07-28 12:00",
-		},
-		{
-			id:        "dotnet-reviewer",
-			summary:   ".NET reviewer for public API, runtime safety, dependency impact, and verification risk.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"dotnet-testing", "dotnet-dependency-safety", "review-feedback"},
-			tools:     []string{"rg", "git"},
-			mcp:       []string{"codegraph"},
-			content:   "Review read-only by default; check API compatibility, runtime safety, dependency impact, and validation evidence.",
-			updatedAt: "2026-07-28 12:00",
-		},
-		{
-			id:        "unity-debugger",
-			summary:   "Unity failure reproduction and root-cause analysis role for Console, tests, scenes, objects, and asset evidence.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-mcp-skill", "unity-debugger", "unity-testing", "unity-asset-safety"},
-			tools:     []string{"rg", "git", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Reproduce first, capture exact Unity evidence, identify root cause, and avoid speculative edits.",
-			updatedAt: "2026-06-23 19:30",
-		},
-		{
-			id:        "unity-bugfix-developer",
-			summary:   "Unity bugfix implementation role for the smallest confirmed root-cause C# or asset fix.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-bugfix-developer", "unity-testing", "unity-asset-safety"},
-			tools:     []string{"shell", "apply_patch", "rg", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Implement the smallest root-cause Unity fix and verify compile, Console, reproduction, and regression paths.",
-			updatedAt: "2026-06-23 19:31",
-		},
-		{
-			id:        "unity-bugfix-reviewer",
-			summary:   "Unity bugfix reviewer for root-cause alignment, diff scope, asset safety, and verification evidence.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-bugfix-review", "unity-asset-safety", "review-feedback"},
-			tools:     []string{"rg", "git", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Review Unity bugfix diffs for root-cause alignment, lifecycle risks, asset safety, and temporary residue.",
-			updatedAt: "2026-06-23 19:32",
-		},
-		{
-			id:        "unity-logic-developer",
-			summary:   "Unity existing C# logic modification role for scoped behavior changes and compatibility verification.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-logic-developer", "unity-testing"},
-			tools:     []string{"shell", "apply_patch", "rg", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Locate callers, summarize current and target behavior, implement the smallest compatible logic change.",
-			updatedAt: "2026-06-23 19:33",
-		},
-		{
-			id:        "unity-logic-reviewer",
-			summary:   "Unity logic reviewer for compatibility, boundary, lifecycle, exception, and performance risks.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-logic-review", "unity-testing", "review-feedback"},
-			tools:     []string{"rg", "git", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Review Unity logic changes for old/new behavior, null/lifecycle/cancel/timeout risks, and verification quality.",
-			updatedAt: "2026-06-23 19:34",
-		},
-		{
-			id:        "unity-ui-developer",
-			summary:   "Unity UI development role for UGUI, TMP, UIArchitect, Resolver, Prefab, and interaction work.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-ui-developer", "unity-ui-resolver", "unity-testing", "unity-asset-safety"},
-			tools:     []string{"shell", "apply_patch", "rg", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Reuse UIArchitect patterns, avoid hand-editing generated Views, and verify UI states and input-lock release paths.",
-			updatedAt: "2026-06-23 19:35",
-		},
-		{
-			id:        "unity-asset-safety-evaluator",
-			summary:   "Unity asset safety evaluator for Prefab, Scene, .meta, generated file, imported asset, and serialized-reference risks.",
-			model:     "gpt-5.6-terra",
-			effort:    "high",
-			skills:    []string{"unity-asset-safety", "review-feedback"},
-			tools:     []string{"git", "rg", "unity-mcp"},
-			mcp:       []string{"unityMCP"},
-			content:   "Evaluate asset and serialized-reference risk from changed files and evidence; escalate high-risk asset changes.",
-			updatedAt: "2026-06-23 19:36",
-		},
-		{
-			id:        "unity-regression-evaluator",
-			summary:   "Unity regression evaluator for compile, Console, EditMode/PlayMode, reproduction, and manual verification evidence.",
-			model:     "gpt-5.4",
-			effort:    "high",
-			skills:    []string{"unity-testing", "unity-mcp-skill", "review-feedback"},
-			tools:     []string{"unity-mcp", "rg", "git"},
-			mcp:       []string{"unityMCP"},
-			content:   "Score Unity verification evidence and identify missing compile, Console, test, or reproduction coverage.",
-			updatedAt: "2026-06-23 19:37",
-		},
-		{
-			id:        "unity-workflow-evaluator",
-			summary:   "Unity workflow evaluation entry role for Task Run Evidence scoring, attribution, and escalation recommendations.",
-			model:     "gpt-5.6-luna",
-			effort:    "high",
-			skills:    []string{"unity-testing", "unity-asset-safety", "review-feedback"},
-			tools:     []string{"evaluation-store", "model-policy", "unity-mcp"},
-			mcp:       []string{"unityMCP", "codegraph"},
-			content:   "Evaluate Unity workflow adherence, verification evidence, asset safety, and final report quality; escalate risky cases.",
-			updatedAt: "2026-06-23 19:38",
-		},
 	}
 
 	items := make([]TemplateItem, 0, len(specs))
@@ -1934,13 +1633,12 @@ func btdAgentTemplates() []TemplateItem {
 func agentRelatedRules(id string) []string {
 	if strings.HasPrefix(id, "dotnet-") {
 		return []string{
-			"dotnet-00-routing",
 			"dotnet-01-project-model",
 			"dotnet-02-runtime-safety",
 			"dotnet-03-library-compatibility",
 		}
 	}
-	return []string{"00-routing", "01-communication", "02-safety", "03-project-model", "04-task-decomposition"}
+	return []string{"01-communication", "02-safety", "go-coding"}
 }
 
 func agentTemplateSourcePaths(id string) []string {
@@ -1960,12 +1658,6 @@ func btdRuleTemplates() []TemplateItem {
 		updatedAt string
 	}{
 		{
-			id:        "00-routing",
-			summary:   "定义 $wf-* 工作流 skill 入口、通用路由原则与角色激活底线。",
-			content:   "工作流入口由 .agents/skills/wf-* 维护；具体流程以 .claude/workflows/*.md 为准；高风险改动必须遵守共享安全规则。",
-			updatedAt: "2026-06-20 10:24",
-		},
-		{
 			id:        "01-communication",
 			summary:   "定义中文沟通、何时提问、何时直接做，以及简洁输出格式。",
 			content:   "始终中文回复；需求明确且范围可验证时直接执行；代码位置使用 file.go:123；避免无意义过渡句。",
@@ -1973,7 +1665,7 @@ func btdRuleTemplates() []TemplateItem {
 		},
 		{
 			id:        "project-agents",
-			summary:   "项目根目录 AGENTS.md 的通用工具入口、来源声明、Codex workflow/role 约定与执行底线。",
+			summary:   "项目根目录 AGENTS.md 的通用工具入口、来源声明、角色约定与执行底线。",
 			content:   "作为可选根文件模板安装到 AGENTS.md；默认不覆盖现有项目文件，需显式同步后才可替换。",
 			updatedAt: "2026-07-15 18:10",
 		},
@@ -1984,52 +1676,16 @@ func btdRuleTemplates() []TemplateItem {
 			updatedAt: "2026-06-20 10:26",
 		},
 		{
-			id:        "03-project-model",
-			summary:   "定义 btd-game-server 的 Actor 模型、xbean 事务、配置层和 Manager 模式约束。",
-			content:   "玩家状态只能在自己的 actor 内修改；数据变更必须走 DoTransaction；配置使用 WithContext；go 命令带 actor_id_uint64 tag。",
-			updatedAt: "2026-06-20 10:27",
-		},
-		{
-			id:        "04-task-decomposition",
-			summary:   "Go 任务拆分与 subagent 派发规则：按目标、范围、验证和风险约束任务规模。",
-			content:   "方案阶段必须评估业务目标、模块/package、非机械性生产文件、验证路径、高风险项和未确认假设；超出规则时必须拆分或先设计。subagent 仅在用户明确授权且 Task Capsule 边界独立、验收与验证明确时使用。",
-			updatedAt: "2026-07-15 00:00",
+			id:        "go-coding",
+			summary:   "Go 编码与测试规范，覆盖代码质量、错误与日志、并发、性能、生成文件和 Go 测试技术。",
+			content:   "先找现有实现；错误带上下文且不得忽略；goroutine 必须有退出路径；热路径关注分配与循环；测试用表驱动并只验证真实运行过的命令。",
+			updatedAt: "2026-11-07 12:00",
 		},
 		{
 			id:        "knowledge-retrieval",
-			summary:   "在浏览本地 KnowledgeBase 前强制使用 Nexus Knowledge Retrieval，并规定失败回退和工作流证据记录。",
-			content:   "实现工作流必须先检索知识库；不可用时记录 fallbackUsed 与 error 后才能按本地路由回退。",
+			summary:   "在浏览本地 KnowledgeBase 前先使用 Nexus Knowledge Retrieval，并规定失败回退。",
+			content:   "开始项目任务前先检索知识库；不可用时记录失败原因，再按本地项目资料继续。",
 			updatedAt: "2026-07-15 00:00",
-		},
-		{
-			id:        "uiarchitect-asset-safety",
-			summary:   "UIArchitect 资产安全规则，覆盖 .meta、Prefab、Scene、GUID 与序列化引用风险。",
-			content:   "禁止删除 .meta；高风险资产变更后必须验证 GUID 敏感文件和序列化引用。",
-			updatedAt: "2026-07-15 00:00",
-		},
-		{
-			id:        "uiarchitect-editor-runtime-boundary",
-			summary:   "UIArchitect Editor 与 Runtime 边界规则，防止运行时代码依赖 UnityEditor。",
-			content:   "Editor 管线必须位于 Editor 边界；可复用插件代码不能强依赖宿主业务代码。",
-			updatedAt: "2026-07-15 00:00",
-		},
-		{
-			id:        "uiarchitect-generated-safety",
-			summary:   "UIArchitect 生成代码安全规则，要求修复生成源而不是手改生成结果。",
-			content:   "生成输出必须可复现；公开生成契约变化需要说明兼容性。",
-			updatedAt: "2026-07-15 00:00",
-		},
-		{
-			id:        "uiarchitect-portability",
-			summary:   "UIArchitect 可移植性规则，避免 AIConfig 与宿主项目路径、模块或业务依赖耦合。",
-			content:   "宿主差异必须配置化或隔离；可复用 UIArchitect 配置只依赖可携带的自身路径。",
-			updatedAt: "2026-07-15 00:00",
-		},
-		{
-			id:        "unity-00-routing",
-			summary:   "Unity workflow routing rule for bugfix, logic modification, full UI feature, and narrow UI quick entries.",
-			content:   "Unity work enters through $wf-unity-bugfix, $wf-unity-logic-mod, $wf-unity-ui-feature, and $wf-unity-ui-quick.",
-			updatedAt: "2026-06-23 19:40",
 		},
 		{
 			id:        "unity-01-project-model",
@@ -2051,15 +1707,9 @@ func btdRuleTemplates() []TemplateItem {
 		},
 		{
 			id:        "unity-id-ui-safety",
-			summary:   "Unity UI safety rule for UIArchitect, UGUI, TMP, input locks, adaptation, and interaction risks.",
+			summary:   "Unity UI safety rule for UGUI, TMP, input locks, adaptation, and interaction risks.",
 			content:   "Reuse existing UI patterns and verify open, close, repeat open, input-lock release, Safe Area, anchors, overflow, and list bounds.",
 			updatedAt: "2026-06-23 19:44",
-		},
-		{
-			id:        "dotnet-00-routing",
-			summary:   ".NET workflow routing rule for class-library and hosted-service feature, bugfix, and review work.",
-			content:   ".NET work enters through $wf-dotnet-feature, $wf-dotnet-bugfix, and $wf-dotnet-review.",
-			updatedAt: "2026-07-28 12:00",
 		},
 		{
 			id:        "dotnet-01-project-model",
@@ -2114,256 +1764,32 @@ func btdSkillTemplates() []TemplateItem {
 		updatedAt        string
 	}{
 		{
-			id:               "coding-rules",
-			summary:          "Go 编码规范，覆盖质量原则、import、命名、错误、日志、并发、性能和复用。",
-			content:          "写代码前先找现有实现；热路径关注分配和循环；错误码匹配业务语义；禁止循环内 Info/Error。",
-			applicableAgents: []string{"hephaestus", "quick", "worker", "reviewer-logic", "reviewer-perf", "reviewer-security", "gatekeeper"},
-			updatedAt:        "2026-06-20 10:30",
-		},
-		{
 			id:               "review-feedback",
 			summary:          "审核反馈动态纳入规范，用于把重复或高风险审核发现沉淀为规则。",
 			content:          "只纳入重复出现或高风险模式；规则需具体可执行，并标注负责检查的 reviewer 角色。",
-			applicableAgents: []string{"sisyphus", "reviewer-logic", "reviewer-security", "gatekeeper"},
+			applicableAgents: []string{},
 			updatedAt:        "2026-06-20 10:39",
-		},
-		{
-			id:               "testing",
-			summary:          "测试编写规范，覆盖必须写测试的场景、固定命令、mock、gomonkey 和断言规则。",
-			content:          "修复 bug 必须先写复现测试；Go 测试带 actor_id_uint64；gomonkey 需 -gcflags=all=-l 防止内联。",
-			applicableAgents: []string{"hephaestus", "quick", "worker", "reviewer-logic", "reviewer-perf"},
-			updatedAt:        "2026-06-20 10:41",
 		},
 		{
 			id:               "nexus-knowledge-retrieval",
 			summary:          "从当前仓库路径自动解析 Nexus Project，并通过 GBrain 加载当前项目组的 Approved KnowledgeBase 上下文。",
 			content:          "开发前只提供查询内容；Skill 自动解析项目和项目组，调用既有 knowledge/retrieve 接口并输出 token-budgeted Context Pack。",
-			applicableAgents: []string{"sisyphus", "oracle", "librarian", "hephaestus", "quick", "worker", "reviewer-logic"},
+			applicableAgents: []string{},
 			updatedAt:        "2026-07-20 00:00",
 		},
 		{
 			id:               "kb-system-curator",
 			summary:          "将经过代码与知识检索验证的稳定系统知识，整理为需用户确认后才写入的 KnowledgeBase 更新。",
 			content:          "先检索、再窄范围探索和拆解；先给知识库入库计划，获得用户确认后才编辑 KnowledgeBase。",
-			applicableAgents: []string{"librarian", "oracle", "sisyphus"},
+			applicableAgents: []string{},
 			updatedAt:        "2026-07-15 00:00",
 		},
 		{
 			id:               "kb-maintenance",
 			summary:          "以报告模式维护项目 KnowledgeBase：检查 OKF 元数据、链接、路由、陈旧内容、体积和重复硬规则。",
 			content:          "默认只读审计并提出维护建议；未获得用户批准时不重写硬规则或业务知识。",
-			applicableAgents: []string{"librarian", "oracle", "sisyphus"},
+			applicableAgents: []string{},
 			updatedAt:        "2026-07-15 18:40",
-		},
-		{
-			id:               "nexus-evaluation-review",
-			summary:          "基于 Nexus 评估证据、统计和历史记录，客观审查工作流、规则、Skill、Agent 或模型是否需要调整。",
-			content:          "先拉取证据和历史对比，再归类问题；不得依据单次评分直接改变工作流、角色或模型。",
-			applicableAgents: []string{"reviewer-logic", "reviewer-perf", "reviewer-security", "gatekeeper"},
-			updatedAt:        "2026-07-15 00:00",
-		},
-		{
-			id:               "nexus-taskrun-submit",
-			summary:          "在工作流开始创建本地 TaskRun payload，并在结束时以紧凑证据向 Nexus 提交一次。",
-			content:          "开始阶段仅落地本地 JSON；结束阶段更新同一 payload 后只 POST 一次，并保留 .nexus 证据文件。",
-			applicableAgents: []string{"sisyphus", "gatekeeper"},
-			updatedAt:        "2026-07-15 00:00",
-		},
-		{
-			id:               "wf-design",
-			summary:          "Codex skill entry for the design workflow.",
-			content:          "Invoke with $wf-design to load templates/.claude/workflows/design.md and follow the design workflow.",
-			applicableAgents: []string{"prometheus", "sisyphus"},
-			updatedAt:        "2026-06-22 16:45",
-		},
-		{
-			id:               "wf-research",
-			summary:          "Codex skill entry for the research workflow.",
-			content:          "Invoke with $wf-research to load templates/.claude/workflows/research.md and follow the research workflow.",
-			applicableAgents: []string{"oracle", "librarian"},
-			updatedAt:        "2026-06-22 16:45",
-		},
-		{
-			id:               "wf-commit",
-			summary:          "Codex skill entry for the commit-gate workflow.",
-			content:          "Invoke with $wf-commit to load templates/.claude/workflows/commit-gate.md and follow the commit-gate workflow.",
-			applicableAgents: []string{"gatekeeper", "reviewer-security"},
-			updatedAt:        "2026-06-22 16:45",
-		},
-		{
-			id:               "wf-lark",
-			summary:          "Codex skill entry for the Lark integration workflow.",
-			content:          "Invoke with $wf-lark to load templates/.claude/workflows/lark-integration.md and follow the Lark integration workflow.",
-			applicableAgents: []string{"librarian"},
-			updatedAt:        "2026-06-22 16:45",
-		},
-		{
-			id:               "wf-subagents",
-			summary:          "Codex skill entry for the subagent-driven development workflow.",
-			content:          "Invoke with $wf-subagents to load templates/.claude/workflows/subagent-driven-development.md and follow the subagent workflow.",
-			applicableAgents: []string{"sisyphus"},
-			updatedAt:        "2026-06-22 16:45",
-		},
-		{
-			id:               "wf-go-feat",
-			summary:          "Codex skill entry for the unified Go business-change workflow.",
-			content:          "Invoke with $wf-go-feat to load templates/.claude/workflows/go-feature-development.md and follow the bounded Go business-change workflow for new features or existing behavior modifications.",
-			applicableAgents: []string{"sisyphus", "prometheus", "hephaestus", "quick", "worker"},
-			updatedAt:        "2026-07-15 00:00",
-		},
-		{
-			id:               "wf-go-bugfix",
-			summary:          "Codex skill entry for the Go bugfix workflow.",
-			content:          "Invoke with $wf-go-bugfix to load templates/.claude/workflows/go-bugfix.md and follow the Go root-cause bugfix workflow.",
-			applicableAgents: []string{"debugger", "oracle", "hephaestus"},
-			updatedAt:        "2026-06-22 16:30",
-		},
-		{
-			id:               "wf-go-review",
-			summary:          "Codex skill entry for the Go code-review workflow.",
-			content:          "Invoke with $wf-go-review to load templates/.claude/workflows/go-code-review.md and follow the Go review workflow.",
-			applicableAgents: []string{"sisyphus", "reviewer-logic", "reviewer-perf", "reviewer-security"},
-			updatedAt:        "2026-06-22 16:30",
-		},
-		{
-			id:               "dotnet-development",
-			summary:          ".NET development guidance for class libraries and hosted/background services.",
-			content:          "Inspect repository SDK and project conventions, preserve runtime safety, and avoid changing SDK or project files without approval.",
-			applicableAgents: []string{"dotnet-developer", "dotnet-debugger"},
-			updatedAt:        "2026-07-28 12:00",
-		},
-		{
-			id:               "dotnet-testing",
-			summary:          ".NET restore, build, and test verification guidance.",
-			content:          "Discover the narrowest valid solution/project command and report only commands that actually ran.",
-			applicableAgents: []string{"dotnet-developer", "dotnet-debugger", "dotnet-reviewer"},
-			updatedAt:        "2026-07-28 12:00",
-		},
-		{
-			id:               "dotnet-dependency-safety",
-			summary:          ".NET NuGet dependency and centralized package-management safety guidance.",
-			content:          "Inspect package management, lock-file policy, compatibility, vulnerability, and licensing requirements before dependency changes.",
-			applicableAgents: []string{"dotnet-developer", "dotnet-reviewer"},
-			updatedAt:        "2026-07-28 12:00",
-		},
-		{
-			id:               "wf-dotnet-feature",
-			summary:          "Codex skill entry for the .NET feature workflow.",
-			content:          "Invoke with $wf-dotnet-feature to load templates/.claude/workflows/dotnet-feature-development.md and follow the .NET feature workflow.",
-			applicableAgents: []string{"dotnet-developer"},
-			updatedAt:        "2026-07-28 12:00",
-		},
-		{
-			id:               "wf-dotnet-bugfix",
-			summary:          "Codex skill entry for the .NET bugfix workflow.",
-			content:          "Invoke with $wf-dotnet-bugfix to load templates/.claude/workflows/dotnet-bugfix.md and follow the .NET root-cause bugfix workflow.",
-			applicableAgents: []string{"dotnet-debugger"},
-			updatedAt:        "2026-07-28 12:00",
-		},
-		{
-			id:               "wf-dotnet-review",
-			summary:          "Codex skill entry for the .NET code-review workflow.",
-			content:          "Invoke with $wf-dotnet-review to load templates/.claude/workflows/dotnet-code-review.md and follow the .NET review workflow.",
-			applicableAgents: []string{"dotnet-reviewer"},
-			updatedAt:        "2026-07-28 12:00",
-		},
-		{
-			id:               "unity-mcp-skill",
-			summary:          "Unity MCP tool guide for Console, compile, tests, scenes, objects, assets, Prefabs, and screenshots.",
-			content:          "Prefer read-only inspection before mutations and record Console, tests, evidence, and skipped checks.",
-			applicableAgents: []string{"unity-debugger", "unity-bugfix-developer", "unity-logic-developer", "unity-ui-developer", "unity-workflow-evaluator"},
-			updatedAt:        "2026-06-23 19:45",
-		},
-		{
-			id:               "unity-testing",
-			summary:          "Unity testing and verification guide for compile, Console, EditMode/PlayMode, reproduction, and manual verification.",
-			content:          "Run EditMode or PlayMode tests when practical; otherwise record scene, steps, expected, actual, Console, and risk.",
-			applicableAgents: []string{"unity-debugger", "unity-bugfix-developer", "unity-logic-developer", "unity-ui-developer", "unity-regression-evaluator"},
-			updatedAt:        "2026-06-23 19:46",
-		},
-		{
-			id:               "unity-asset-safety",
-			summary:          "Unity asset safety guide for Prefab, Scene, .meta, generated files, imported assets, and serialized references.",
-			content:          "Do not rewrite asset trees without evidence; preserve .meta identity and inspect serialized references.",
-			applicableAgents: []string{"unity-ui-developer", "unity-bugfix-reviewer", "unity-asset-safety-evaluator"},
-			updatedAt:        "2026-06-23 19:47",
-		},
-		{
-			id:               "unity-debugger",
-			summary:          "Unity debugging skill for reproduction, evidence collection, and root-cause isolation.",
-			content:          "Console, stack traces, test failures, scene paths, object paths, and asset paths are core evidence.",
-			applicableAgents: []string{"unity-debugger"},
-			updatedAt:        "2026-06-23 19:48",
-		},
-		{
-			id:               "unity-bugfix-developer",
-			summary:          "Unity bugfix development skill for minimal root-cause fixes and regression verification.",
-			content:          "The implementation must match the root cause, avoid unrelated refactors, and verify reproduction and regression paths.",
-			applicableAgents: []string{"unity-bugfix-developer"},
-			updatedAt:        "2026-06-23 19:49",
-		},
-		{
-			id:               "unity-bugfix-review",
-			summary:          "Unity bugfix review skill for root cause, scope, asset safety, lifecycle, and temporary residue.",
-			content:          "Review root-cause alignment, diff scope, asset safety, null/lifecycle/destroyed-object risks, and verification evidence.",
-			applicableAgents: []string{"unity-bugfix-reviewer"},
-			updatedAt:        "2026-06-23 19:50",
-		},
-		{
-			id:               "unity-logic-developer",
-			summary:          "Unity logic development skill for existing C# behavior changes and caller compatibility.",
-			content:          "Locate callers, describe current and target behavior, make the smallest compatible change, and avoid UI/asset edits.",
-			applicableAgents: []string{"unity-logic-developer"},
-			updatedAt:        "2026-06-23 19:51",
-		},
-		{
-			id:               "unity-logic-review",
-			summary:          "Unity logic review skill for compatibility, boundaries, lifecycle, exceptions, and performance risks.",
-			content:          "Review new and old behavior, nulls, exceptions, cancellation, timeout, destroyed objects, and hot-path risks.",
-			applicableAgents: []string{"unity-logic-reviewer"},
-			updatedAt:        "2026-06-23 19:52",
-		},
-		{
-			id:               "unity-ui-developer",
-			summary:          "Unity UI development skill for UGUI, TMP, UIArchitect, Presenter, ViewModel, Resolver, and bindings.",
-			content:          "Reuse existing UI patterns, do not hand-edit generated Views, and verify open, close, interactions, and states.",
-			applicableAgents: []string{"unity-ui-developer"},
-			updatedAt:        "2026-06-23 19:53",
-		},
-		{
-			id:               "unity-ui-resolver",
-			summary:          "UIArchitect PSD Component Resolver skill for creating or modifying Resolvers.",
-			content:          "Prefer existing Resolver patterns, keep generated output reproducible, and avoid unrelated UI changes.",
-			applicableAgents: []string{"unity-ui-developer"},
-			updatedAt:        "2026-06-23 19:54",
-		},
-		{
-			id:               "wf-unity-bugfix",
-			summary:          "Codex skill entry for the Unity bug investigation workflow.",
-			content:          "Invoke with $wf-unity-bugfix to load templates/.claude/workflows/wf-unity-bugfix.md and follow the Unity bug investigation workflow.",
-			applicableAgents: []string{"unity-debugger", "unity-bugfix-developer", "unity-bugfix-reviewer"},
-			updatedAt:        "2026-06-23 19:56",
-		},
-		{
-			id:               "wf-unity-logic-mod",
-			summary:          "Codex skill entry for the Unity logic modification workflow.",
-			content:          "Invoke with $wf-unity-logic-mod to load templates/.claude/workflows/wf-unity-logic-mod.md and follow the Unity logic modification workflow.",
-			applicableAgents: []string{"unity-logic-developer", "unity-logic-reviewer"},
-			updatedAt:        "2026-06-23 19:57",
-		},
-		{
-			id:               "wf-unity-ui-feature",
-			summary:          "Codex skill entry for the Unity UI feature development workflow.",
-			content:          "Invoke with $wf-unity-ui-feature to load templates/.claude/workflows/wf-unity-ui-feature.md and follow the Unity UI feature workflow.",
-			applicableAgents: []string{"unity-ui-developer", "unity-asset-safety-evaluator", "unity-regression-evaluator"},
-			updatedAt:        "2026-06-23 19:58",
-		},
-		{
-			id:               "wf-unity-ui-quick",
-			summary:          "Codex skill entry for narrow Unity UI fixes.",
-			content:          "Invoke with $wf-unity-ui-quick to load templates/.claude/workflows/unity-ui-quick.md for a bounded View or ViewModel fix, escalating to the full UI workflow when necessary.",
-			applicableAgents: []string{"quick-planner", "quick-developer", "quick-verifier"},
-			updatedAt:        "2026-07-15 17:30",
 		},
 	}
 
@@ -2423,12 +1849,8 @@ func btdRuleTemplatePath(id string) string {
 		return "templates/.claude/rules/go-00-routing.md"
 	case "02-safety":
 		return "templates/.claude/rules/go-02-safety.md"
-	case "04-task-decomposition":
-		return "templates/.claude/rules/go-04-task-decomposition.md"
 	case "unity-00-routing", "unity-01-project-model", "unity-id-bugfix-safety", "unity-id-logic-mod-safety", "unity-id-ui-safety":
 		return "templates/.claude/rules/" + id + ".md"
-	case "uiarchitect-asset-safety", "uiarchitect-editor-runtime-boundary", "uiarchitect-generated-safety", "uiarchitect-portability":
-		return "templates/.claude/rules/uiarchitect/" + id + ".md"
 	default:
 		return "templates/.claude/rules/" + id + ".md"
 	}
@@ -2436,100 +1858,11 @@ func btdRuleTemplatePath(id string) string {
 
 func btdSkillTemplatePath(id string) string {
 	switch id {
-	case "coding-rules", "testing":
-		return "templates/.claude/skills/go-" + id + "/SKILL.md"
-	case "nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance", "nexus-evaluation-review", "nexus-taskrun-submit", "wf-go-feat", "wf-go-bugfix", "wf-go-review", "wf-design", "wf-research", "wf-commit", "wf-lark", "wf-subagents", "wf-unity-bugfix", "wf-unity-logic-mod", "wf-unity-ui-feature", "wf-unity-ui-quick", "wf-dotnet-feature", "wf-dotnet-bugfix", "wf-dotnet-review":
+	case "nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance":
 		return "templates/.agents/skills/" + id + "/SKILL.md"
 	default:
 		return "templates/.claude/skills/" + id + "/SKILL.md"
 	}
-}
-
-func btdWorkflowTemplates() []TemplateItem {
-	specs := btdWorkflowSpecs()
-	items := make([]TemplateItem, 0, len(specs))
-	for _, spec := range specs {
-		items = append(items, TemplateItem{
-			ID:          spec.id,
-			Kind:        "workflow",
-			Slug:        spec.id,
-			Name:        spec.name,
-			Version:     1,
-			Summary:     spec.summary,
-			Entry:       btdWorkflowTemplatePath(spec.id),
-			Files:       []string{btdWorkflowTemplatePath(spec.id), btdWorkflowGraphTemplatePath(spec.id)},
-			UpdatedAt:   spec.updatedAt,
-			Status:      "ready",
-			Source:      "Expanded workflow markdown",
-			SourcePaths: workflowTemplateSourcePaths(spec.id),
-			Content:     spec.content,
-		})
-	}
-	return items
-}
-
-func workflowTemplateSourcePaths(id string) []string {
-	routing := "templates/.claude/rules/go-00-routing.md"
-	if isUnityWorkflowID(id) {
-		routing = "templates/.claude/rules/unity-00-routing.md"
-	} else if isDotNetWorkflowID(id) {
-		routing = "templates/.claude/rules/dotnet-00-routing.md"
-	}
-	paths := []string{btdWorkflowTemplatePath(id), btdWorkflowGraphTemplatePath(id), routing}
-	if isDotNetWorkflowID(id) {
-		if skillID, ok := workflowSkillTemplateID(id); ok {
-			paths = append(paths, btdSkillTemplatePath(skillID))
-		}
-	}
-	if id == "feature-development" || id == "bugfix" || id == "code-review" {
-		paths = append(paths, "templates/.claude/rules/go-04-task-decomposition.md")
-	}
-	return paths
-}
-
-func isUnityWorkflowID(id string) bool {
-	switch id {
-	case "bug-investigation", "logic-modification", "ui-feature-development", "ui-quick":
-		return true
-	default:
-		return false
-	}
-}
-
-func isDotNetWorkflowID(id string) bool {
-	switch id {
-	case "dotnet-feature-development", "dotnet-bugfix", "dotnet-code-review":
-		return true
-	default:
-		return false
-	}
-}
-
-func btdWorkflowTemplatePath(id string) string {
-	switch id {
-	case "feature-development", "bugfix", "code-review":
-		return "templates/.claude/workflows/go-" + id + ".md"
-	case "bug-investigation":
-		return "templates/.claude/workflows/wf-unity-bugfix.md"
-	case "logic-modification":
-		return "templates/.claude/workflows/wf-unity-logic-mod.md"
-	case "ui-feature-development":
-		return "templates/.claude/workflows/wf-unity-ui-feature.md"
-	case "ui-quick":
-		return "templates/.claude/workflows/unity-ui-quick.md"
-	case "dotnet-feature-development":
-		return "templates/.claude/workflows/dotnet-feature-development.md"
-	case "dotnet-bugfix":
-		return "templates/.claude/workflows/dotnet-bugfix.md"
-	case "dotnet-code-review":
-		return "templates/.claude/workflows/dotnet-code-review.md"
-	default:
-		return "templates/.claude/workflows/" + id + ".md"
-	}
-}
-
-func btdWorkflowGraphTemplatePath(id string) string {
-	return strings.TrimSuffix(btdWorkflowTemplatePath(id), ".md") + ".graph.json"
 }
 
 type btdWorkflowSpec struct {
@@ -2757,39 +2090,11 @@ func projectCopyFromTemplate(item TemplateItem, index int, status string, diff s
 }
 
 func btdCopyStatus(templateID string) string {
-	switch templateID {
-	case "worker", "00-routing", "feature-development", "code-review":
-		return "template_updated"
-	case "quick", "03-project-model", "bugfix":
-		return "project_modified"
-	case "lark-integration":
-		return "detached"
-	default:
-		return "synced"
-	}
+	return "synced"
 }
 
 func btdCopyDiff(templateID string) string {
-	switch templateID {
-	case "worker":
-		return "- project: model_reasoning_effort = \"medium\"\n+ template: model_reasoning_effort = \"high\""
-	case "00-routing":
-		return "+ template: expanded $wf-go-review reviewer routing and workflow phase checkpoints."
-	case "feature-development":
-		return "+ template: align $wf-go-feat workflow with the latest shared rules and testing guidance."
-	case "code-review":
-		return "+ template: route review through logic / perf / security reviewer fan-out."
-	case "quick":
-		return "+ project: tightened quick role to single-file fixes only."
-	case "03-project-model":
-		return "+ project: actor index rebuild note added for local btd-game-server development."
-	case "bugfix":
-		return "+ project: local log capture path added for btd runtime crashes."
-	case "lark-integration":
-		return "Detached because this project currently handles Feishu operations outside the repo workflow."
-	default:
-		return "No content changes. Project copy is synced with the Template Library baseline."
-	}
+	return "No content changes. Project copy is synced with the Template Library baseline."
 }
 
 func mockWorkflows() []WorkflowSummary {
@@ -2907,8 +2212,6 @@ func collectionKind(kind string) (string, bool) {
 		return "rules", true
 	case "skills", "skill":
 		return "skills", true
-	case "workflows", "workflow":
-		return "workflows", true
 	default:
 		return "", false
 	}
@@ -3031,6 +2334,9 @@ func publicSkillTemplates(items []TemplateItem) []TemplateItem {
 func publicProjectCopies(copies []ProjectCopy) []ProjectCopy {
 	filtered := make([]ProjectCopy, 0, len(copies))
 	for _, copy := range copies {
+		if copy.Kind == "workflow" {
+			continue
+		}
 		if copy.Kind == "skill" && strings.HasPrefix(copy.Name, "wf-") {
 			continue
 		}

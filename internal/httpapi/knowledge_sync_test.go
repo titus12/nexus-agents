@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -338,29 +337,7 @@ func TestKnowledgeRetrieveUsesGBrainProjectGroupContextPackAndWorkflowContract(t
 		}
 	}
 
-	startRequest := httptest.NewRequest(http.MethodPost, "/api/workflow-runs/start", strings.NewReader(`{
-	  "projectId":"a1",
-	  "workflowType":"feature-development",
-	  "taskTitle":"guild workflow"
-	}`))
-	startRequest.Header.Set("Content-Type", "application/json")
-	startRequest.Header.Set("Session-Id", "sess-knowledge-find")
-	startResponse := httptest.NewRecorder()
-	server.ServeHTTP(startResponse, startRequest)
-	if startResponse.Code != http.StatusCreated {
-		t.Fatalf("workflow start=%d body=%s", startResponse.Code, startResponse.Body.String())
-	}
-	var run struct {
-		Context map[string]any `json:"context"`
-	}
-	if err := json.Unmarshal(startResponse.Body.Bytes(), &run); err != nil {
-		t.Fatal(err)
-	}
-	knowledge, ok := run.Context["knowledgeRetrieval"].(map[string]any)
-	if !ok || knowledge["engine"] != "gbrain" || knowledge["scope"] != "group" {
-		t.Fatalf("workflow knowledge = %#v", run.Context["knowledgeRetrieval"])
-	}
-	if len(provider.SearchQueries) != 2 {
+	if len(provider.SearchQueries) != 1 {
 		t.Fatalf("search queries = %#v", provider.SearchQueries)
 	}
 }

@@ -97,63 +97,6 @@ function Ensure-GitIgnoreRule {
   Write-Utf8NoBom -Path $gitignore -Content $content
 }
 
-function Get-LegacyNexusGraphMoves {
-  param([string]$Root)
-
-  $nexusPath = Join-Path $Root ".nexus"
-  if (-not (Test-Path -LiteralPath $nexusPath -PathType Container)) {
-    return @()
-  }
-
-  $entries = @(Get-ChildItem -LiteralPath $nexusPath -Force)
-  foreach ($entry in $entries) {
-    if ($entry.Name -ne "workflows" -or -not $entry.PSIsContainer) {
-      throw "legacy .nexus directory contains unknown entry $($entry.Name); move it before syncing"
-    }
-  }
-
-  $workflowDir = Join-Path $nexusPath "workflows"
-  if (-not (Test-Path -LiteralPath $workflowDir -PathType Container)) {
-    return @()
-  }
-
-  $moves = @()
-  Get-ChildItem -LiteralPath $workflowDir -File | Sort-Object Name | ForEach-Object {
-    if ($_.Extension.ToLowerInvariant() -ne ".json") {
-      throw "legacy .nexus\workflows contains unknown entry $($_.Name); move it before syncing"
-    }
-    $stem = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
-    $moves += [pscustomobject]@{
-      Source = $_.FullName
-      Destination = Join-Path (Join-Path $Root ".claude\workflows") "$stem.graph.json"
-    }
-  }
-  return $moves
-}
-
-function Move-LegacyNexusDirectory {
-  param(
-    [string]$Root,
-    [object[]]$Moves
-  )
-
-  $nexusPath = Join-Path $Root ".nexus"
-  if (-not (Test-Path -LiteralPath $nexusPath -PathType Container)) {
-    return
-  }
-
-  foreach ($move in $Moves) {
-    New-Item -ItemType Directory -Path (Split-Path -Parent $move.Destination) -Force | Out-Null
-    Move-Item -LiteralPath $move.Source -Destination $move.Destination -Force
-  }
-
-  $workflowDir = Join-Path $nexusPath "workflows"
-  if (Test-Path -LiteralPath $workflowDir -PathType Container) {
-    Remove-Item -LiteralPath $workflowDir -Force
-  }
-  Remove-Item -LiteralPath $nexusPath -Force
-}
-
 function Write-ProjectLocalMetadata {
   param([string]$Root)
 
@@ -205,131 +148,44 @@ function Add-CopyJobs {
   }
 }
 
-Add-CopyJobs -SourceDir (Join-Path $templateRoot "agents\claude") -Filter "*.md" -DestinationDir (Join-Path $ProjectRoot ".claude\agents")
-Add-CopyJobs -SourceDir (Join-Path $templateRoot "agents\codex") -Filter "*.toml" -DestinationDir (Join-Path $ProjectRoot ".codex\agents")
-Add-CopyJobs -SourceDir (Join-Path $templateRoot "rules") -Filter "*.md" -DestinationDir (Join-Path $ProjectRoot ".claude\rules")
-Add-CopyJobs -SourceDir (Join-Path $templateRoot "skills") -Filter "*.md" -DestinationDir (Join-Path $ProjectRoot ".claude\skills")
-Add-CopyJobs -SourceDir (Join-Path $templateRoot "workflows") -Filter "*.md" -DestinationDir (Join-Path $ProjectRoot ".claude\workflows")
-
-function New-Node {
+function Add-TreeJobs {
   param(
-    [string]$Id,
-    [string]$Type,
-    [string]$Category,
-    [string]$Label,
-    [string]$Agent,
-    [string]$Detail,
-    [int]$X,
-    [int]$Y
-  )
-  [ordered]@{
-    id = $Id
-    type = $Type
-    category = $Category
-    label = $Label
-    agent = $Agent
-    detail = $Detail
-    x = $X
-    y = $Y
-  }
-}
-
-function New-Edge {
-  param([string]$From, [string]$To, [string]$Label)
-  [ordered]@{ from = $From; to = $To; label = $Label }
-}
-
-function Get-WorkflowSpec {
-  param([string]$Stem)
-
-  $specs = @{
-    "go-feature-development" = @{ Trigger = "$wf-go-feat"; Owner = "sisyphus"; Summary = "Unified Go business-change workflow with evidence-driven planning, bounded task loops, goal gates, and quality gates." }
-    "go-bugfix" = @{ Trigger = "$wf-go-bugfix"; Owner = "debugger"; Summary = "Investigate and fix a Go bug with root cause evidence and reproduction." }
-    "go-code-review" = @{ Trigger = "$wf-go-review"; Owner = "sisyphus"; Summary = "Run parallel logic, performance, and security reviewers, then merge findings." }
-    "design" = @{ Trigger = "$wf-design"; Owner = "prometheus"; Summary = "Produce architecture or implementation design without changing code." }
-    "research" = @{ Trigger = "$wf-research"; Owner = "oracle"; Summary = "Read-only code understanding, investigation, or documentation research." }
-    "commit-gate" = @{ Trigger = "$wf-commit"; Owner = "gatekeeper"; Summary = "Inspect diff and risks before committing." }
-    "lark-integration" = @{ Trigger = "$wf-lark"; Owner = "librarian"; Summary = "Route Feishu or Lark operations to the matching skill." }
-  }
-
-  if ($specs.ContainsKey($Stem)) {
-    return $specs[$Stem]
-  }
-  return @{ Trigger = "manual"; Owner = "worker"; Summary = "Project workflow copied from Nexus template." }
-}
-
-function New-WorkflowGraphJson {
-  param(
-    [string]$Stem,
-    [string]$Name
+    [string]$SourceDir,
+    [string]$DestinationDir
   )
 
-  $spec = Get-WorkflowSpec -Stem $Stem
-  $nodes = @(
-    (New-Node -Id "trigger" -Type "input" -Category "event" -Label $spec.Trigger -Agent "-" -Detail "User input starts this workflow." -X 48 -Y 210),
-    (New-Node -Id "route" -Type "condition" -Category "condition" -Label "routing match" -Agent "sisyphus" -Detail "Match the command section in .claude/rules/go-00-routing.md." -X 300 -Y 210),
-    (New-Node -Id "owner" -Type "agent" -Category "action" -Label $spec.Owner -Agent $spec.Owner -Detail $spec.Summary -X 560 -Y 210),
-    (New-Node -Id "skills" -Type "transform" -Category "data" -Label "load skills" -Agent "skill resolver" -Detail "Load required rules and skills for this workflow." -X 820 -Y 210),
-    (New-Node -Id "verify" -Type "human_approval" -Category "human" -Label "checkpoint" -Agent "owner" -Detail "Report progress and wait when scope or risk is unclear." -X 1080 -Y 210),
-    (New-Node -Id "output" -Type "output" -Category "data" -Label "deliver" -Agent $spec.Owner -Detail "Return result, evidence, and next action." -X 1340 -Y 210)
-  )
-  $edges = @(
-    (New-Edge -From "trigger" -To "route" -Label "command"),
-    (New-Edge -From "route" -To "owner" -Label "matched"),
-    (New-Edge -From "owner" -To "skills" -Label "context"),
-    (New-Edge -From "skills" -To "verify" -Label "steps"),
-    (New-Edge -From "verify" -To "output" -Label "approved")
-  )
-
-  if ($Stem -eq "go-code-review") {
-    $nodes += @(
-      (New-Node -Id "logic" -Type "agent" -Category "action" -Label "reviewer-logic" -Agent "reviewer-logic" -Detail "Check control flow, state, transactions, nil handling, and boundaries." -X 820 -Y 70),
-      (New-Node -Id "perf" -Type "agent" -Category "action" -Label "reviewer-perf" -Agent "reviewer-perf" -Detail "Check hot paths, allocations, locks, and goroutines." -X 820 -Y 350),
-      (New-Node -Id "security" -Type "agent" -Category "action" -Label "reviewer-security" -Agent "reviewer-security" -Detail "Check permissions, validation, leakage, replay, and economy risks." -X 1080 -Y 350),
-      (New-Node -Id "join" -Type "join" -Category "data" -Label "merge findings" -Agent "sisyphus" -Detail "Deduplicate findings and sort by severity." -X 1080 -Y 70)
-    )
-    $edges += @(
-      (New-Edge -From "owner" -To "logic" -Label "diff"),
-      (New-Edge -From "owner" -To "perf" -Label "diff"),
-      (New-Edge -From "owner" -To "security" -Label "diff"),
-      (New-Edge -From "logic" -To "join" -Label "findings"),
-      (New-Edge -From "perf" -To "join" -Label "findings"),
-      (New-Edge -From "security" -To "join" -Label "findings"),
-      (New-Edge -From "join" -To "verify" -Label "report")
-    )
+  if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
+    return
   }
 
-  $graph = [ordered]@{
-    id = $Stem
-    name = $Name
-    nodes = $nodes
-    edges = $edges
-  }
-  return ($graph | ConvertTo-Json -Depth 8)
-}
-
-$graphJobs = @()
-$workflowTemplateDir = Join-Path $templateRoot "workflows"
-if (Test-Path -LiteralPath $workflowTemplateDir) {
-  Get-ChildItem -LiteralPath $workflowTemplateDir -File -Filter "*.md" | Sort-Object Name | ForEach-Object {
-    $stem = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
-    $firstLine = Get-Content -LiteralPath $_.FullName -TotalCount 1
-    $name = if ($firstLine -and $firstLine.StartsWith("# ")) { $firstLine.Substring(2).Trim() } else { $stem }
-    $templateGraph = Join-Path $workflowTemplateDir "$stem.graph.json"
-    $content = if (Test-Path -LiteralPath $templateGraph -PathType Leaf) {
-      Get-Content -LiteralPath $templateGraph -Raw
-    }
-    else {
-      New-WorkflowGraphJson -Stem $stem -Name $name
-    }
-    $graphJobs += [pscustomobject]@{
-      Destination = Join-Path (Join-Path $ProjectRoot ".claude\workflows") "$stem.graph.json"
-      Content = $content.TrimEnd()
+  $base = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+  Get-ChildItem -LiteralPath $base -File -Recurse | Sort-Object FullName | ForEach-Object {
+    $relative = $_.FullName.Substring($base.Length).TrimStart("\")
+    $script:copyJobs += [pscustomobject]@{
+      Source = $_.FullName
+      Destination = Join-Path $DestinationDir $relative
     }
   }
 }
 
-$legacyGraphMoves = @(Get-LegacyNexusGraphMoves -Root $ProjectRoot)
+# templates/ is a project-root overlay. Sync the Go profile: shared and Go rules,
+# the review-feedback skill, and the KnowledgeBase skills. AGENTS.md is project-owned.
+$rulesSource = Join-Path $templateRoot ".claude\rules"
+$rulesTarget = Join-Path $ProjectRoot ".claude\rules"
+foreach ($filter in @("01-communication.md", "test-driven-change.md", "knowledge-retrieval.md", "go-*.md")) {
+  Add-CopyJobs -SourceDir $rulesSource -Filter $filter -DestinationDir $rulesTarget
+}
+Add-TreeJobs -SourceDir (Join-Path $templateRoot ".claude\skills\review-feedback") -DestinationDir (Join-Path $ProjectRoot ".claude\skills\review-feedback")
+$agentSkillsRoot = Join-Path $templateRoot ".agents\skills"
+if (Test-Path -LiteralPath $agentSkillsRoot -PathType Container) {
+  Get-ChildItem -LiteralPath $agentSkillsRoot -Directory |
+    Where-Object { $_.Name -like "kb-*" -or $_.Name -like "nexus-*" } |
+    Sort-Object Name |
+    ForEach-Object {
+      Add-TreeJobs -SourceDir $_.FullName -DestinationDir (Join-Path $ProjectRoot ".agents\skills\$($_.Name)")
+    }
+}
+
 $legacyNexusPath = Join-Path $ProjectRoot ".nexus"
 $metadataPath = Join-Path $ProjectRoot ".nexus"
 
@@ -339,16 +195,10 @@ Write-Host ("Mode: " + ($(if ($Apply) { "APPLY" } else { "DRY RUN" })))
 Write-Host ""
 
 if (Test-Path -LiteralPath $legacyNexusPath -PathType Container) {
-  foreach ($move in $legacyGraphMoves) {
-    Write-Host "MOVE  $($move.Source) -> $($move.Destination)"
-  }
-  Write-Host "REMOVE $legacyNexusPath"
+  throw "Legacy .nexus directory found. Preserve or archive its contents before writing the current .nexus project metadata file."
 }
 foreach ($job in $copyJobs) {
   Write-Host "COPY  $($job.Source) -> $($job.Destination)"
-}
-foreach ($job in $graphJobs) {
-  Write-Host "WRITE $($job.Destination)"
 }
 Write-Host "WRITE $metadataPath"
 Write-Host "ENSURE .gitignore contains .nexus"
@@ -359,14 +209,9 @@ if (-not $Apply) {
   exit 0
 }
 
-Move-LegacyNexusDirectory -Root $ProjectRoot -Moves $legacyGraphMoves
 foreach ($job in $copyJobs) {
   New-Item -ItemType Directory -Path (Split-Path -Parent $job.Destination) -Force | Out-Null
   Copy-Item -LiteralPath $job.Source -Destination $job.Destination -Force
-}
-foreach ($job in $graphJobs) {
-  New-Item -ItemType Directory -Path (Split-Path -Parent $job.Destination) -Force | Out-Null
-  Write-Utf8NoBom -Path $job.Destination -Content ($job.Content + "`n")
 }
 Write-ProjectLocalMetadata -Root $ProjectRoot
 Ensure-GitIgnoreRule -Root $ProjectRoot -Rule ".nexus"

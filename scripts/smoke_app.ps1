@@ -89,7 +89,7 @@ try {
 
   Wait-HttpOk "$base/api/health" | Out-Null
   $index = Wait-HttpOk $base
-  $fallback = Wait-HttpOk "$base/projects/btd-game-server/workflows"
+  $fallback = Wait-HttpOk "$base/projects/btd-game-server"
 
   if ($index.Content -notmatch '<div id="app"></div>' -or $index.Content -notmatch '/assets/') {
     throw "Embedded Vue index did not expose the app mount or built assets."
@@ -122,11 +122,8 @@ try {
   $smokeProjectRoot = Join-Path ([System.IO.Path]::GetTempPath()) "nexus-agents-smoke-project-$port"
   New-Item -ItemType Directory -Force -Path (Join-Path $smokeProjectRoot ".claude\agents") | Out-Null
   New-Item -ItemType Directory -Force -Path (Join-Path $smokeProjectRoot ".codex\agents") | Out-Null
-  New-Item -ItemType Directory -Force -Path (Join-Path $smokeProjectRoot ".claude\workflows") | Out-Null
   Copy-Item -LiteralPath (Join-Path $root "templates\.claude\agents\go-worker.md") -Destination (Join-Path $smokeProjectRoot ".claude\agents\go-worker.md")
   Copy-Item -LiteralPath (Join-Path $root "templates\.codex\agents\go-worker.toml") -Destination (Join-Path $smokeProjectRoot ".codex\agents\go-worker.toml")
-  Copy-Item -LiteralPath (Join-Path $root "templates\.claude\workflows\go-feature-development.md") -Destination (Join-Path $smokeProjectRoot ".claude\workflows\go-feature-development.md")
-  Copy-Item -LiteralPath (Join-Path $root "templates\.claude\workflows\go-feature-development.graph.json") -Destination (Join-Path $smokeProjectRoot ".claude\workflows\go-feature-development.graph.json")
   $importBody = @{ name = "smoke-project"; path = $smokeProjectRoot } | ConvertTo-Json -Compress
   $smokeProject = Invoke-Json "$base/api/projects/import" "POST" $importBody
   if ([string]::IsNullOrWhiteSpace($smokeProject.id)) {
@@ -152,25 +149,6 @@ try {
   $syncedCopy = Invoke-Json "$base/api/projects/$($smokeProject.id)/config/$($workerCopy.id)/sync" "POST"
   if ($syncedCopy.status -ne "synced") {
     throw "Project copy sync did not return synced status."
-  }
-
-  $workflowCopy = $syncPreview | Where-Object {
-    $_.kind -eq "workflow" -and (
-      $_.id -eq "proj_workflow_btd_go_feature_development" -or
-      ($null -ne $_.origin -and $_.origin.templateId -eq "feature-development")
-    )
-  } | Select-Object -First 1
-  if ($null -eq $workflowCopy) {
-    throw "Could not find feature-development project workflow copy."
-  }
-  $projectGraph = Invoke-Json "$base/api/projects/$($smokeProject.id)/config/$($workflowCopy.id)/graph"
-  if ($projectGraph.nodes.Count -eq 0 -or $projectGraph.edges.Count -eq 0) {
-    throw "Project workflow graph did not expose nodes and edges."
-  }
-
-  $duplicatedWorkflow = Invoke-Json "$base/api/workflows/code-review/duplicate" "POST"
-  if ($duplicatedWorkflow.id -eq "code-review" -or $duplicatedWorkflow.nodeCount -eq 0) {
-    throw "Workflow duplicate did not return a new workflow with graph counts."
   }
 
   $smokeOk = $true

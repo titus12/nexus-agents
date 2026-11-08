@@ -3,29 +3,32 @@
 Nexus Agents 是一个 AI 开发配置管理台。设计原型在 `design/` 目录，生产实现基于 Go 后端 + Vue 3 + Vite + TypeScript 前端。
 
 ## 技术栈
-- **Go 后端**：API 服务、项目配置管理、同步引擎、工作流运行时、模型代理
+- **Go 后端**：API 服务、项目配置管理、同步引擎、模型代理
 - **Vue 3 + Vite + TypeScript 前端**：管理控制台，遵循 `design/demo.html` 设计稿
 
-## 当前 V1 功能范围
-- `templates/` 目录下基于文件的 Agent、Rules、Skills、Workflows 模板配置
+## 当前功能范围
+- `templates/` 目录下基于文件的 Rules、Skills 与 KnowledgeBase 框架模板（不内置角色 agent）
 - 内存模型 API 目录，在 loader/sync 引擎建设期间对外暴露当前模板库
 - 项目配置集：含来源追溯、本地版本、基础哈希、手动同步、解绑操作
-- 工作流列表/画布：支持创建、编辑、节点选择和模拟运行抽屉
 - Codex/Claude 模型路由表与路由解析
+- 项目 KnowledgeBase 检索、维护与同步
 - **Codex 路由器（混合模式）**：Codex Desktop 本地代理——GPT 订阅模型走 ChatGPT Codex 后端，DeepSeek 模型走 API 并做 Chat Completions 协议转换
 
 ## 模板目录结构
+`templates/` 是项目根目录叠加层：模板内的相对路径会原样复制到目标项目。
+
 ```text
 templates/
-  agents/
-    claude/    # .claude Agent Markdown 模板
-    codex/     # .codex Agent TOML 模板
-  rules/       # 规则 Markdown
-  skills/      # 技能 Markdown
-  workflows/   # 工作流 Markdown + .graph.json
+  AGENTS.md                 # 项目 AI 入口
+  opencode.json             # Opencode 规则挂载与 CodeGraph MCP
+  .claude/
+    rules/                  # 共享规则与按语言区分的规则
+    skills/                 # review-feedback
+  .agents/skills/           # kb-maintenance、kb-system-curator、nexus-knowledge-retrieval
+  KnowledgeBase/framework/  # 可移植的知识库框架
 ```
 
-Go 相关模板使用 `go-` 文件名前缀，例如 `templates/.claude/agents/go-worker.md`、`templates/.codex/agents/go-worker.toml`、`templates/.claude/workflows/go-bugfix.md`。
+语言相关规则使用 `go-`、`dotnet-`、`unity-` 文件名前缀，例如 `templates/.claude/rules/go-coding.md`，初始化时按项目类型选取。模板库不提供角色 agent，`.claude/agents/`、`.codex/agents/` 保持为空，需要时由项目自己定义。
 
 ## 构建前端资源
 Go 服务嵌入了 `web/dist`，前端代码修改后需重新构建：
@@ -253,6 +256,6 @@ $env:NEXUS_EXTERNAL_MARKDOWN_TOKEN="..."
 `revision`/`updatedAt` 的 JSON。飞书快照只用于本次初始化或补全，代码和
 CodeGraph 事实始终优先。
 
-## 中书省需求工作流
+## Multica 状态
 
-`requirements-v1` 已成为中书省唯一工作流，新建任务默认使用新版。旧中书建图、组审、冻结、fast-track 与专用角色协议已退役。历史任务可只读查看或通过 `--migrate-task` 导入新版，迁移后重新审查与批准。门下省继续生成实施方案。操作、角色差异矩阵和历史迁移见 [运行说明](docs/multi/runtime/requirements-workflow-v1.md)，实际验证与尚未完成的真实品质、飞书验收见 [重构验证](docs/multi/runtime/requirements-workflow-validation-20261007.md)。
+中书省/门下省的自动 agent 派发、提示词包同步和需求工作流入口已退役。已有任务保留只读检查能力；当前状态见 [Multica 归档说明](docs/multi/README.md)。KnowledgeBase 检索、维护和同步能力继续保留。

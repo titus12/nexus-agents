@@ -67,6 +67,9 @@ func (s *Scheduler) check(ctx context.Context) {
 			continue
 		}
 		state, stateErr := s.Service.Status(project.ProjectID)
+		if stateErr == nil && state.LastProcessedCommit == "" {
+			continue
+		}
 		if stateErr == nil && shouldSkipScheduledSync(state, now) {
 			continue
 		}
@@ -76,7 +79,7 @@ func (s *Scheduler) check(ctx context.Context) {
 				continue
 			}
 		}
-		_, _ = s.Service.CheckUpdates(ctx, ProjectRequest{ProjectID: project.ProjectID, ProjectRoot: project.ProjectRoot})
+		_, _ = s.Service.CheckScheduledUpdates(ctx, ProjectRequest{ProjectID: project.ProjectID, ProjectRoot: project.ProjectRoot})
 	}
 }
 

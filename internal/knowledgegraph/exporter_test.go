@@ -50,7 +50,7 @@ func TestExportApprovedKnowledgeIsDeterministicAndDomainScoped(t *testing.T) {
 			t.Fatalf("non-approved source entered export: %#v", document)
 		}
 	}
-	if domains != 5 || features != 15 {
+	if domains != 6 || features != 24 {
 		t.Fatalf("domains=%d features=%d manifest=%#v", domains, features, first.Manifest.Documents)
 	}
 	if _, err := os.Stat(filepath.Join(exportRoot, "project.md")); err != nil {

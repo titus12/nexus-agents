@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "00 设计初衷与关键设计点（AI 快速回忆用）"
+description: "审议系统的设计初衷、关键设计点和冲突裁决顺序，供 AI 进入相关工作前快速重建认知。"
+resource: KnowledgeBase/project/domains/review-orchestration/00-design-intent.md
+tags: [review-orchestration, design-intent, guide]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 00 设计初衷与关键设计点（AI 快速回忆用）
 
 > 用途：给 AI 助手在进入本仓库任何中书省/门下省相关工作前快速重建心智模型。
@@ -68,7 +77,7 @@
 - 门下省只接收**冻结方案**（带版本 revision_id + plan_hash）。
 - 门下省逐 item 固定顺序 `MENXIA_ITEM_SOLVER → ANALYST → CRITIC`，不并发跳过；组门禁在组内全过后执行。
 - 门下省只描述实现方案，**不写业务代码**；发现菜单本身有问题必须退回中书省出新版本，不许灶台私自改谱。
-  → `docs/multi/menxia-solver-skill.md:352`
+  → `retired Multica prompt source (removed 2026-11)`
 
 ## 6. 已知代价与既定方向（不要当成缺陷重复"发现"）
 

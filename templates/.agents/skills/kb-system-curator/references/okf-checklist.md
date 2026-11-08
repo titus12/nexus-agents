@@ -31,7 +31,7 @@ Rules:
 - `resource` should match the repository-relative file path when the project profile includes it.
 - `description` must explain the page purpose and mention OKF compatibility for KB documents.
 - `tags` must include at least `btd-client`, `unity`, and `knowledge-base`.
-- Add a domain/topic tag when possible, such as `ui`, `gameplay`, `network`, `behaviour-tree`, `uiarchitect`, `routing`, or `schema`.
+- Add a domain/topic tag when possible, such as `ui`, `gameplay`, `network`, `behaviour-tree`, `routing`, or `schema`.
 - `timestamp` must include a timezone, for example `2026-07-08T00:00:00+08:00`.
 
 ## Concept body shape

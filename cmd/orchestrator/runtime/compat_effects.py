@@ -315,36 +315,11 @@ def _skill_name(state: str) -> str:
 
 
 def _skill_directive(state: str) -> str:
-    skill = _skill_name(state)
-    if not skill:
-        return ""
-    phase = "ZHONGSHU" if str(state).startswith(("ZHONGSHU",'REQ_')) else "MENXIA"
-    return f"ACTIVE_RUNTIME_SKILL: {skill}\nACTIVE_RUNTIME_PHASE: {phase}\nACTIVE_RUNTIME_STATE: {state}"
+    return ""
 
 
 def _skill_lock(state: str) -> dict[str, object]:
     skill = _skill_name(state)
     if not skill:
         return {}
-    # compat_effects.py is located at <repo>/cmd/orchestrator/runtime.  The
-    # repository root is therefore parents[3], not parents[2] (which is
-    # <repo>/cmd).  Using parents[2] silently returned a "missing" lock and
-    # blocked every Zhongshu/Menxia dispatch before the prompt was built.
-    path = Path(__file__).resolve().parents[3] / "docs" / "multi" / f"{skill}-skill.md"
-    if str(state).startswith(("ZHONGSHU",'REQ_')):
-        path = path.parent / "runtime" / path.name
-    try:
-        content = path.read_bytes()
-    except OSError:
-        return {"name": skill, "status": "missing", "source": str(path)}
-    digest = hashlib.sha256(content).hexdigest()
-    return {
-        "name": skill,
-        "status": "locked",
-        "version": f"sha256-{digest[:12]}",
-        "source": str(path),
-        "sha256": digest,
-        "bytes": len(content),
-        "encoding": "utf-8",
-        "bom": content.startswith(b"\xef\xbb\xbf"),
-    }
+    return {"name": skill, "status": "retired"}

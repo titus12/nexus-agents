@@ -1,11 +1,11 @@
 ---
 name: kb-system-curator
-description: Explore a project system or feature and curate stable reusable findings into a user-approved, OKF-compatible KnowledgeBase update. Use when the user asks to document, curate, create, update, move, structure, route, validate, or persist core code, configuration, conventions, and verification knowledge into KnowledgeBase.
+description: Investigate a project system or feature and plan user-approved KnowledgeBase content or structure changes. Use when asked to document, curate, create, update, move, or route stable project knowledge. For audits of an existing KnowledgeBase's metadata, links, staleness, and duplicate rules, use kb-maintenance.
 ---
 
 # KB System Curator
 
-Use this skill to turn a system or feature investigation into a controlled KnowledgeBase update. The output is first an entry plan; edit `KnowledgeBase` only after the user confirms the plan. Adapt project-specific commands and paths to the current repository; do not assume a Unity, Go, or BTD project.
+Use this skill when a system or feature investigation should become a planned KnowledgeBase content or structure change. The output is first an entry plan; edit `KnowledgeBase` only after the user confirms the plan. For stand-alone audits of existing KnowledgeBase content, use `kb-maintenance`. Adapt project-specific commands and paths to the current repository; do not assume a Unity, Go, or BTD project.
 
 ## Hard Gates
 
@@ -96,7 +96,6 @@ Then use existing routing only as an initial exploration guide, not as the final
 |---|---|
 | project/workflow/AI routing | `KnowledgeBase/project/*` or `KnowledgeBase/framework/*` |
 | UI View/ViewModel/Service/DataEvents | `KnowledgeBase/project/domains/ui/*` |
-| UIArchitect/PSD/import/generator/prefab extraction | `KnowledgeBase/project/domains/uiarchitect/*` or source AIConfig route |
 | behaviour tree/monster/boss/hero AI | `KnowledgeBase/project/domains/behaviour_tree/*` |
 | protocol/network/service message flow | `KnowledgeBase/project/domains/network/*` |
 | non-UI gameplay runtime/config | `KnowledgeBase/project/domains/gameplay/*` |

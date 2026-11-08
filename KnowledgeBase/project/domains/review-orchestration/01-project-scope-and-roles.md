@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "01 项目边界与角色职责"
+description: "项目边界，以及 Analyst、Solver、Critic 等角色的职责划分。"
+resource: KnowledgeBase/project/domains/review-orchestration/01-project-scope-and-roles.md
+tags: [review-orchestration, roles, scope]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 01 项目边界与角色职责
 
 ## 1. 项目边界

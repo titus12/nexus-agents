@@ -61,7 +61,7 @@ func TestApplyTemplateInitializationCreatesOnlyMissingFiles(t *testing.T) {
 	if data, err := os.ReadFile(protectedFile); err != nil || string(data) != "project knowledge" {
 		t.Fatalf("KnowledgeBase/project must remain untouched, data=%q err=%v", data, err)
 	}
-	if _, err := os.Stat(filepath.Join(target, ".claude", "agents", "unity-debugger.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(target, ".claude", "rules", "unity-01-project-model.md")); err != nil {
 		t.Fatalf("expected Unity template output: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, ".claude", "agents", "go-debugger.md")); !os.IsNotExist(err) {
@@ -96,16 +96,9 @@ func TestApplyTemplateInitializationCreatesDotNetProfile(t *testing.T) {
 		t.Fatalf("expected .NET project type, got %#v", result)
 	}
 	for _, relative := range []string{
-		".claude/agents/dotnet-developer.md",
-		".claude/rules/dotnet-00-routing.md",
-		".claude/skills/dotnet-development/SKILL.md",
-		".agents/skills/wf-dotnet-feature/SKILL.md",
-		".claude/commands/wf-dotnet-feature.md",
-		".claude/workflows/dotnet-feature-development.md",
-		".codex/agents/dotnet-developer.toml",
+		".claude/rules/dotnet-01-project-model.md",
+		".claude/rules/dotnet-03-library-compatibility.md",
 		"opencode.json",
-		".opencode/agents/dotnet-developer.md",
-		".opencode/commands/wf-dotnet-feature.md",
 	} {
 		if _, err := os.Stat(filepath.Join(target, filepath.FromSlash(relative))); err != nil {
 			t.Fatalf("expected .NET template output %s: %v", relative, err)
@@ -114,8 +107,10 @@ func TestApplyTemplateInitializationCreatesDotNetProfile(t *testing.T) {
 	for _, relative := range []string{
 		".claude/agents/go-debugger.md",
 		".claude/agents/unity-debugger.md",
-		".claude/workflows/go-feature-development.md",
-		".claude/workflows/wf-unity-bugfix.md",
+		".agents/skills/wf-dotnet-feature/SKILL.md",
+		".claude/commands/wf-dotnet-feature.md",
+		".claude/workflows/dotnet-feature-development.md",
+		".opencode/commands/wf-dotnet-feature.md",
 	} {
 		if _, err := os.Stat(filepath.Join(target, filepath.FromSlash(relative))); !os.IsNotExist(err) {
 			t.Fatalf("unexpected non-.NET template output %s, err=%v", relative, err)

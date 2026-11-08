@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "04 FSM 与状态数据契约"
+description: "审议编排器的 FSM 与状态数据契约。"
+resource: KnowledgeBase/project/domains/review-orchestration/04-fsm-contract.md
+tags: [review-orchestration, fsm, contract]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 04 FSM 与状态数据契约
 
 ## 1. 主状态顺序

@@ -55,7 +55,7 @@ Treat a KnowledgeBase update as high-risk when any of these are true:
 
 - it creates a new root routing page, subdomain, or multi-level hierarchy;
 - it changes an existing `routing.md` used by multiple task types;
-- it routes across domains such as UI, Network, Behaviour Tree, UIArchitect, or Gameplay;
+- it routes across domains such as UI, Network, Behaviour Tree, or Gameplay;
 - it resolves a conflict between code, source docs, and existing KB;
 - it will likely become a common entry point for future agents;
 - the decomposition has unresolved but acceptable uncertainty.

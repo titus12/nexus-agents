@@ -55,7 +55,7 @@ Choose the smallest structure that preserves search scope:
 | Existing page update | Existing `routing.md`, rule, pattern, or flow page already owns this knowledge. | The update would make the page cover unrelated responsibilities. |
 | Two-level structure | A root route can choose among several sibling subsystems, and each subsystem can stay small. | There is only one real subsystem, or siblings belong to different existing domains. |
 | Multi-level structure | Evidence shows nested clusters where one root route would still force unrelated reads. | Two levels are enough to keep pages small. |
-| Cross-domain routing only | Concerns belong to existing domains such as UI, Network, Behaviour Tree, or UIArchitect. | The current domain owns stable rules that are not represented elsewhere. |
+| Cross-domain routing only | Concerns belong to existing domains such as UI, Network, or Behaviour Tree. | The current domain owns stable rules that are not represented elsewhere. |
 
 Default to updating existing routing before creating new folders. Create a new root only when it reduces future search scope.
 

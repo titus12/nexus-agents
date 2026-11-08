@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "02 中书省方案审议协议"
+description: "中书省阶段的方案审议协议。"
+resource: KnowledgeBase/project/domains/review-orchestration/02-zhongshu-protocol.md
+tags: [review-orchestration, zhongshu, protocol]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 02 中书省方案审议协议
 
 ## 1. 输入

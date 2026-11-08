@@ -1,30 +1,16 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, ref, type PropType, type VNode } from "vue";
-import { NDataTable, NTooltip, type DataTableColumns } from "naive-ui";
+import { NDataTable } from "naive-ui";
 import {
   addProjectCopyFromTemplate,
   applyTemplateInitialization,
   applyKnowledgeProposal,
   checkKnowledgeUpdates,
   createTemplate,
-  createTaskRun,
-  createProjectWorkflow,
-  createWorkflow as createWorkflowApi,
   deleteProject as deleteProjectApi,
-  deleteProjectWorkflow,
-  deleteTaskRun,
   deleteTemplate,
-  deleteWorkflow as deleteWorkflowApi,
   detachProjectCopy,
-  duplicateWorkflow as duplicateWorkflowApi,
   fetchBootstrap,
-  fetchEvaluations,
-  fetchEvaluationProjects,
-  fetchEvaluationProposals,
-  fetchEvaluationSummary,
-  fetchLearningCases,
-  fetchStatisticsTasks,
-  fetchTaskRuns,
   fetchInfrastructure,
   fetchInfrastructureCatalog,
   fetchKnowledgeProposals,
@@ -37,25 +23,19 @@ import {
   fetchProjectConfig,
   fetchProjectKnowledgeExport,
   fetchProjectKnowledgeExportDocument,
-  fetchProjectWorkflowGraph,
   previewProjectKnowledgeRoute,
   previewTemplateInitialization,
   retrieveProjectKnowledge,
   refreshProjectKnowledgeExport,
   fetchSyncPreview,
-  fetchWorkflowGraph,
-  fetchWorkflows,
   installInfrastructure,
   importProject,
   initializeKnowledgePreview,
   discoverKnowledgePolicy,
   ensureProjectCodeGraph,
-  rebuildLearningCaseIndex,
   rebuildKnowledgeGraph,
   resolveModelRoute,
-  reviewEvaluationProposal,
   rejectKnowledgeProposal,
-  runPendingEvaluations,
   rescanProject,
   syncProjectCopy,
   syncProjectTemplates,
@@ -63,28 +43,10 @@ import {
   updateProjectGroups,
   updateTemplate,
   updateInfrastructure,
-  updateWorkflow,
-  updateWorkflowGraph,
-  updateProjectWorkflowGraph,
 } from "./api";
-import { buildWorkflowRunDraft } from "./workflow-task-run";
-import {
-  addWorkflowEdge,
-  addWorkflowNode,
-  deleteWorkflowEdge,
-  moveWorkflowNode,
-  updateWorkflowNode,
-  workflowNodePresets,
-} from "./workflow-graph";
 import { projectDeleteImpactMessage, upsertProject } from "./project-state";
 import type {
   BootstrapData,
-  Evaluation,
-  EvaluationEvidenceRow,
-  EvaluationProjectHealth,
-  EvaluationProposal,
-  EvaluationSummary,
-  LearningCase,
   InfrastructureItem,
   KnowledgeExportData,
   KnowledgeIssue,
@@ -116,35 +78,20 @@ import type {
   TemplateProjectType,
   TemplateItem,
   TemplateKind,
-  StatisticsTaskItem,
-  TaskRun,
   TemplateLibrary,
-  RouteMetricRoleRollup,
-  TokenUsageRoleRollup,
-  WorkflowRouteMetrics,
-  WorkflowTokenUsage,
-  WorkflowGraph,
-  WorkflowEdge,
-  WorkflowNode,
-  WorkflowSummary,
 } from "./types";
-import type { WorkflowNodePreset, WorkflowNodePatch } from "./workflow-graph";
 
 type Page =
   | "projects"
   | "agents"
   | "rules"
   | "skills"
-  | "workflows"
   | "infrastructure"
   | "model-routes"
-  | "statistics"
-  | "evaluation"
   | "project-detail"
   | "project-agents"
   | "project-rules"
   | "project-skills"
-  | "project-workflows"
   | "project-knowledge";
 
 type DrawerMode =
@@ -153,27 +100,9 @@ type DrawerMode =
   | "sync-preview"
   | "route"
   | "proxy-test"
-  | "workflow-run"
   | "infrastructure"
   | "infrastructure-catalog"
-  | "evidence-dossier"
   | null;
-
-type WorkflowCard = {
-  key: string;
-  graphId: string;
-  name: string;
-  status: string;
-  summary: string;
-  nodeCount: number;
-  edgeCount: number;
-  copy?: ProjectCopy;
-  evaluation?: {
-    sampleCount: number;
-    averageScore: number;
-    successRate: number;
-  };
-};
 
 const KnowledgeTreeView = defineComponent({
   name: "KnowledgeTreeView",
@@ -249,20 +178,10 @@ const emptyLibrary: TemplateLibrary = {
   agents: [],
   rules: [],
   skills: [],
-  workflows: [],
 };
 
 const activePage = ref<Page>("projects");
 const selectedProjectId = ref("");
-const selectedWorkflowTemplateId = ref("");
-const selectedWorkflowId = ref("");
-const selectedWorkflowCardKey = ref("");
-const selectedNodeId = ref("");
-const selectedEdgeKey = ref("");
-const workflowEditorMode = ref(false);
-const workflowConnectMode = ref(false);
-const pendingConnectionFrom = ref("");
-const workflowQuery = ref("");
 const loading = ref(true);
 const error = ref("");
 const toast = ref("");
@@ -287,29 +206,9 @@ const projects = ref<Project[]>([]);
 const projectGroups = ref<ProjectGroup[]>([]);
 const projectConfigSets = ref<Record<string, ProjectCopy[]>>({});
 const projectTemplateSyncing = ref(false);
-const workflows = ref<WorkflowSummary[]>([]);
-const workflowGraph = ref<WorkflowGraph | null>(null);
-const workflowStageRef = ref<HTMLElement | null>(null);
 const infrastructureItems = ref<InfrastructureItem[]>([]);
 const availableInfrastructureItems = ref<InfrastructureItem[]>([]);
 const modelRoutes = ref<ModelRoute[]>([]);
-const evaluationSummary = ref<EvaluationSummary | null>(null);
-const evaluationBusy = ref(false);
-const learningCases = ref<LearningCase[]>([]);
-const learningCaseBusy = ref(false);
-const evaluationProjects = ref<EvaluationProjectHealth[]>([]);
-const evaluationProposals = ref<EvaluationProposal[]>([]);
-const taskRuns = ref<TaskRun[]>([]);
-const evaluations = ref<Evaluation[]>([]);
-const selectedEvaluationProjectId = ref("");
-const selectedEvidenceRunId = ref("");
-const evidenceDeleteBusy = ref(false);
-const proposalBusyId = ref("");
-const proposalReviewNote = ref("");
-const statisticsRange = ref<"24h" | "7d" | "30d" | "all">("7d");
-const statisticsView = ref<"failed" | "successful" | "top_scored" | "low_scored">("failed");
-const statisticsTasks = ref<StatisticsTaskItem[]>([]);
-const statisticsLoading = ref(false);
 
 const selectedTemplateKind = ref<TemplateKind>("agents");
 const selectedTemplate = ref<TemplateItem | null>(null);
@@ -344,29 +243,10 @@ const knowledgeExternalReferences = ref("");
 const selectedRoute = ref<ModelRoute | null>(null);
 const proxyResult = ref<ModelRouteResolution | null>(null);
 const proxyError = ref("");
-const workflowRunPayload = ref<Record<string, unknown> | null>(null);
-const workflowRunSubmitting = ref(false);
-const workflowRunError = ref("");
-const workflowRunResult = ref<{ id: string; workflowType: string; projectId: string } | null>(null);
 const routeSaveFeedback = ref("");
 const selectedInfrastructure = ref<InfrastructureItem | null>(null);
 const infrastructureBusy = ref(false);
 const infrastructureFeedback = ref("");
-const WORKFLOW_NODE_WIDTH = 236;
-const WORKFLOW_NODE_HEIGHT = 126;
-const WORKFLOW_STAGE_PADDING = 20;
-const WORKFLOW_DRAG_THRESHOLD = 4;
-const workflowCanvasRef = ref<HTMLElement | null>(null);
-const nodeDragState = ref<{
-  nodeId: string;
-  pointerId: number;
-  offsetX: number;
-  offsetY: number;
-  startX: number;
-  startY: number;
-  dragging: boolean;
-} | null>(null);
-
 const importForm = ref<ProjectInput>({
   name: "",
   path: "",
@@ -389,14 +269,12 @@ const projectResourceKindByPage: Partial<Record<Page, ProjectCopyKind>> = {
   "project-agents": "agent",
   "project-rules": "rule",
   "project-skills": "skill",
-  "project-workflows": "workflow",
 };
 
 const templateKindByPage: Partial<Record<Page, TemplateKind>> = {
   agents: "agents",
   rules: "rules",
   skills: "skills",
-  workflows: "workflows",
 };
 
 const currentProject = computed(() => {
@@ -447,40 +325,6 @@ const focusCopies = computed(() => {
     .slice(0, 5);
 });
 
-const visibleWorkflowCards = computed<WorkflowCard[]>(() => {
-  const query = workflowQuery.value.trim().toLowerCase();
-  const cards =
-    activePage.value === "project-workflows"
-      ? currentProjectResourceCopies.value.map(projectCopyToWorkflowCard)
-      : workflows.value.map((workflow) => ({
-          key: workflow.id,
-          graphId: workflow.id,
-          name: workflow.name,
-          status: workflow.status,
-          summary: workflow.summary,
-          nodeCount: workflow.nodeCount,
-          edgeCount: workflow.edgeCount,
-          evaluation: workflowEvaluationFor(workflow.id, workflow.id),
-        }));
-
-  if (!query) return cards;
-  return cards.filter((card) => `${card.name} ${card.summary} ${card.status}`.toLowerCase().includes(query));
-});
-
-const selectedNode = computed<WorkflowNode | null>(() => {
-  if (!workflowGraph.value || !selectedNodeId.value) return null;
-  return workflowGraph.value.nodes.find((node) => node.id === selectedNodeId.value) ?? null;
-});
-
-const selectedEdge = computed<WorkflowEdge | null>(() => {
-  if (!workflowGraph.value || !selectedEdgeKey.value) return null;
-  return workflowGraph.value.edges.find((edge, index) => workflowEdgeKey(edge, index) === selectedEdgeKey.value) ?? null;
-});
-
-const selectedWorkflowCard = computed(() => {
-  return visibleWorkflowCards.value.find((card) => card.key === selectedWorkflowCardKey.value) ?? null;
-});
-
 const breadcrumb = computed(() => {
   if (activePage.value.startsWith("project-") && currentProject.value) {
     const leaf =
@@ -491,200 +335,9 @@ const breadcrumb = computed(() => {
   }
   if (activePage.value === "infrastructure") return ["System", "Infrastructure"];
   if (activePage.value === "model-routes") return ["System", "Model Proxy"];
-  if (activePage.value === "statistics") return ["System", "Statistics"];
-  if (activePage.value === "evaluation") return ["System", "Evaluation"];
   if (activePage.value === "projects") return ["Projects"];
   return ["Template Library", pageTitle(activePage.value)];
 });
-
-const dimensionStatsByType = computed(() => {
-  const groups: Record<string, { dimension: string; name: string; sampleCount: number; averageScore: number; successRate: number }[]> = {
-    agent: [],
-    model: [],
-    rules: [],
-  };
-  for (const stat of evaluationSummary.value?.dimensionStats ?? []) {
-    if (stat.dimension === "agent" || stat.dimension === "model" || stat.dimension === "rules") {
-      groups[stat.dimension].push(stat);
-    }
-  }
-  return groups;
-});
-
-const componentStatsList = computed(() => {
-  return Object.entries(evaluationSummary.value?.componentStats ?? {}).map(([component, stat]) => ({
-    component,
-    sampleCount: stat.sampleCount,
-    averageScore: stat.averageScore,
-  }));
-});
-
-const statisticsLineChart = computed(() => {
-  const items = statisticsTasks.value.slice(0, 8).reverse();
-  const series = items.length > 0 ? items.map((item) => Math.round(item.score || 0)) : [62, 68, 72, 79, 84, 88];
-  const labels =
-    items.length > 0
-      ? items.map((item) => formatShortDate(item.createdAt))
-      : ["-5", "-4", "-3", "-2", "-1", "Now"];
-  const width = 640;
-  const height = 220;
-  const padding = 28;
-  const min = Math.min(50, ...series);
-  const max = Math.max(100, ...series);
-  const points = series.map((value, index) => {
-    const x = padding + (index * (width - padding * 2)) / Math.max(1, series.length - 1);
-    const y = height - padding - ((value - min) * (height - padding * 2)) / Math.max(1, max - min);
-    return { x, y, value, label: labels[index] };
-  });
-  return {
-    width,
-    height,
-    points,
-    path: points.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(" "),
-  };
-});
-
-const selectedEvaluationProject = computed(() => {
-  return evaluationProjects.value.find((item) => item.projectId === selectedEvaluationProjectId.value) ?? null;
-});
-
-const evaluationProjectOptions = computed(() => {
-  return evaluationProjects.value.map((item) => ({
-    ...item,
-    pendingBadge: `${item.pendingCount} pending`,
-  }));
-});
-
-const visibleLearningCases = computed(() => (Array.isArray(learningCases.value) ? learningCases.value.slice(0, 4) : []));
-
-const selectedProjectProposals = computed(() => {
-  if (!selectedEvaluationProjectId.value) return evaluationProposals.value;
-  return evaluationProposals.value.filter((item) => item.projectId === selectedEvaluationProjectId.value);
-});
-
-
-const evaluationEvidenceRows = computed<EvaluationEvidenceRow[]>(() => {
-  const byRun = new Map<string, EvaluationEvidenceRow>();
-  for (const taskRun of taskRuns.value) {
-    byRun.set(taskRun.id, { runId: taskRun.id, taskRun });
-  }
-  for (const evaluation of evaluations.value) {
-    const row = byRun.get(evaluation.runId) ?? { runId: evaluation.runId };
-    row.evaluation = evaluation;
-    byRun.set(evaluation.runId, row);
-  }
-  for (const statistic of statisticsTasks.value) {
-    const row = byRun.get(statistic.runId) ?? { runId: statistic.runId };
-    row.statistics = statistic;
-    byRun.set(statistic.runId, row);
-  }
-  return Array.from(byRun.values())
-    .sort((left, right) => new Date(evidenceCreatedAt(right)).getTime() - new Date(evidenceCreatedAt(left)).getTime());
-});
-
-const selectedEvidenceRow = computed(() => {
-  return evaluationEvidenceRows.value.find((row) => row.runId === selectedEvidenceRunId.value) ?? evaluationEvidenceRows.value[0] ?? null;
-});
-
-const evidenceTableColumns = computed<DataTableColumns<EvaluationEvidenceRow>>(() => [
-  {
-    title: "Task / Summary",
-    key: "task",
-    width: 280,
-    render: (row) => renderEvidenceCell(evidenceTaskSummary(row), row.runId, true),
-  },
-  {
-    title: "Workflow",
-    key: "workflow",
-    width: 260,
-    render: (row) => renderEvidenceCell(evidenceWorkflowIdentity(row), evidenceWorkflowType(row), false, evidenceWorkflowIdentity(row).startsWith("Missing")),
-  },
-  {
-    title: "Project",
-    key: "project",
-    width: 160,
-    render: (row) => renderEvidenceCell(evidenceProjectId(row)),
-  },
-  {
-    title: "Agent / Model",
-    key: "agentModel",
-    width: 220,
-    render: (row) => renderEvidenceCell(evidenceAgentModel(row)),
-  },
-  {
-    title: "Rules / Skills / Tools",
-    key: "rulesSkillsTools",
-    width: 280,
-    render: (row) => renderEvidenceCell(evidenceRulesSkillsTools(row)),
-  },
-  {
-    title: "Verification",
-    key: "verification",
-    width: 250,
-    render: (row) => renderEvidenceCell(evidenceVerification(row), undefined, false, evidenceVerification(row).startsWith("Missing")),
-  },
-  {
-    title: "Path",
-    key: "path",
-    width: 220,
-    render: (row) => renderEvidenceCell(evidencePath(row), undefined, false, evidencePath(row).startsWith("Missing")),
-  },
-  {
-    title: "Risks",
-    key: "risks",
-    width: 220,
-    render: (row) => renderEvidenceCell(evidenceRisks(row)),
-  },
-  {
-    title: "Token / Route",
-    key: "tokenRoute",
-    width: 270,
-    render: (row) => renderEvidenceCell(evidenceTokenRoute(row), undefined, false, evidenceTokenRoute(row).includes("Missing")),
-  },
-  {
-    title: "Duration",
-    key: "duration",
-    width: 150,
-    render: (row) => renderEvidenceCell(evidenceDuration(row)),
-  },
-  {
-    title: "Rounds",
-    key: "rounds",
-    width: 150,
-    render: (row) => renderEvidenceCell(evidenceRounds(row), "model requests / turns"),
-  },
-  {
-    title: "Scores",
-    key: "scores",
-    width: 230,
-    render: (row) => h("span", { class: ["chip", evidenceStatusClass(row)] }, evidenceScores(row)),
-  },
-  {
-    title: "Gaps / Causes",
-    key: "gapsCauses",
-    width: 300,
-    render: (row) => renderEvidenceCell(evidenceGapsCauses(row), undefined, false, /missing/i.test(evidenceGapsCauses(row))),
-  },
-  {
-    title: "Time",
-    key: "time",
-    width: 190,
-    render: (row) => renderEvidenceCell(formatDateTime(evidenceCreatedAt(row))),
-  },
-]);
-
-const evidenceTableRowProps = (row: EvaluationEvidenceRow) => ({
-  class: selectedEvidenceRow.value?.runId === row.runId ? "selected-evidence-row" : "",
-  onClick: () => selectEvidenceRow(row),
-});
-
-function evidenceRowKey(row: EvaluationEvidenceRow): string {
-  return row.runId;
-}
-
-function learningCaseTags(item: LearningCase): string[] {
-  return Array.isArray(item.tags) ? item.tags.slice(0, 3) : [];
-}
 
 function formatShortDate(value: string): string {
   if (!value) return "-";
@@ -701,349 +354,6 @@ function formatDateTime(value: string): string {
 }
 
 
-function asWorkflowTokenUsage(value: unknown): WorkflowTokenUsage | null {
-  if (!value || typeof value !== "object") return null;
-  return value as WorkflowTokenUsage;
-}
-
-function asWorkflowRouteMetrics(value: unknown): WorkflowRouteMetrics | null {
-  if (!value || typeof value !== "object") return null;
-  return value as WorkflowRouteMetrics;
-}
-
-function formatNumber(value: number | undefined | null): string {
-  if (typeof value !== "number" || Number.isNaN(value)) return "-";
-  return new Intl.NumberFormat().format(Math.round(value));
-}
-
-function formatPercentValue(value: unknown): string {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "-";
-  return `${number.toFixed(number % 1 === 0 ? 0 : 1)}%`;
-}
-
-function formatDurationMinutes(value: number | undefined | null): string {
-  if (typeof value !== "number" || Number.isNaN(value) || value <= 0) return "-";
-  if (value < 1000) return `${Math.round(value)} ms`;
-  if (value < 60_000) return `${(value / 1000).toFixed(1)} s`;
-  return `${(value / 60_000).toFixed(1)} min`;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-function stringValue(value: unknown): string {
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    for (const key of ["id", "name", "model", "templateId", "title"]) {
-      const candidate = stringValue(record[key]);
-      if (candidate) return candidate;
-    }
-  }
-  return "";
-}
-
-function stringList(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap((item) => stringList(item)).filter(Boolean);
-  const single = stringValue(value);
-  return single ? [single] : [];
-}
-
-function compactList(values: string[], missing = "Missing"): string {
-  const clean = values.map((value) => value.trim()).filter(Boolean);
-  if (clean.length === 0) return missing;
-  const visible = clean.slice(0, 3).join(", ");
-  return clean.length > 3 ? `${visible} +${clean.length - 3}` : visible;
-}
-
-function jsonPreview(value: unknown): string {
-  if (value === undefined || value === null) return "Missing";
-  if (typeof value === "string") return value || "Missing";
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function renderEvidenceCell(primary: string, secondary?: string, monoSecondary = false, missing = false) {
-  const primaryText = primary || "Missing";
-  const cell = h("div", { class: "evidence-cell" }, [
-    h("span", { class: missing ? "missing-text evidence-cell-primary" : "evidence-cell-primary" }, primary || "Missing"),
-    secondary
-      ? h("div", { class: ["table-subtext", monoSecondary ? "mono" : ""].filter(Boolean) }, secondary)
-      : null,
-  ]);
-  return h(
-    NTooltip,
-    {
-      trigger: "hover",
-      placement: "top",
-      style: { maxWidth: "560px" },
-    },
-    {
-      trigger: () => cell,
-      default: () => h("div", { class: "evidence-cell-tooltip" }, [
-        h("div", { class: missing ? "missing-text evidence-cell-tooltip-primary" : "evidence-cell-tooltip-primary" }, primaryText),
-        secondary
-          ? h("div", { class: ["evidence-cell-tooltip-secondary", monoSecondary ? "mono" : ""].filter(Boolean) }, secondary)
-          : null,
-      ]),
-    },
-  );
-}
-
-function evidenceTaskSummary(row: EvaluationEvidenceRow): string {
-  const evidence = asRecord(row.taskRun?.evidence);
-  return stringValue(evidence.summary) || row.taskRun?.taskTitle || row.statistics?.taskTitle || row.runId;
-}
-
-function evidenceProjectId(row: EvaluationEvidenceRow): string {
-  return row.taskRun?.projectId || row.statistics?.projectId || "Missing";
-}
-
-function evidenceCreatedAt(row: EvaluationEvidenceRow): string {
-  return row.evaluation?.createdAt || row.statistics?.createdAt || row.taskRun?.createdAt || "";
-}
-
-function evidenceWorkflowType(row: EvaluationEvidenceRow): string {
-  return row.taskRun?.workflowType || row.statistics?.workflowType || "Missing";
-}
-
-function evidenceWorkflowIdentity(row: EvaluationEvidenceRow): string {
-  const templateId = row.taskRun?.workflowTemplateId;
-  const copyId = row.taskRun?.workflowCopyId;
-  const workflowType = evidenceWorkflowType(row);
-  if (!templateId && !copyId) return workflowType === "Missing" ? "Missing workflow" : workflowType;
-  return [templateId, copyId, workflowType].filter(Boolean).join(" / ");
-}
-
-function evidenceContext(row: EvaluationEvidenceRow): Record<string, unknown> {
-  return asRecord(row.taskRun?.context);
-}
-
-function evidenceMetrics(row: EvaluationEvidenceRow): Record<string, unknown> {
-  return asRecord(row.taskRun?.metrics);
-}
-
-function evidenceMap(row: EvaluationEvidenceRow): Record<string, unknown> {
-  return asRecord(row.taskRun?.evidence);
-}
-
-function evidenceAgentModel(row: EvaluationEvidenceRow): string {
-  const context = evidenceContext(row);
-  const agent = stringValue(context.agent) || row.statistics?.agent || "Missing agent";
-  const model = stringValue(context.model) || row.statistics?.model || "Missing model";
-  return `${agent} / ${model}`;
-}
-
-function evidenceRulesSkillsTools(row: EvaluationEvidenceRow): string {
-  const context = evidenceContext(row);
-  const rules = stringList(context.rules);
-  const skills = stringList(context.skills);
-  const tools = stringList(context.tools);
-  const parts = [
-    `Rules: ${compactList(rules)}`,
-    `Skills: ${compactList(skills)}`,
-    `Tools: ${compactList(tools)}`,
-  ];
-  return parts.join(" | ");
-}
-
-function evidenceVerification(row: EvaluationEvidenceRow): string {
-  const rawVerification = evidenceMap(row).verification;
-  if (Array.isArray(rawVerification)) {
-    const checks = stringList(rawVerification);
-    if (checks.length > 0) return `${checks.length} checks: ${compactList(checks, "checks recorded")}`;
-  }
-  const verificationText = stringValue(rawVerification);
-  if (verificationText) return verificationText;
-  const verification = asRecord(rawVerification);
-  if (Object.keys(verification).length === 0) return "Missing verification";
-  const passed = typeof verification.passed === "boolean" ? String(verification.passed) : "unknown";
-  const hasVerification = typeof verification.hasVerification === "boolean" ? String(verification.hasVerification) : "unknown";
-  const types = compactList(stringList(verification.types), "no types");
-  return `passed=${passed}; has=${hasVerification}; ${types}`;
-}
-
-function evidencePath(row: EvaluationEvidenceRow): string {
-  const evidence = evidenceMap(row);
-  return compactList([
-    ...stringList(evidence.successfulPath),
-    ...stringList(evidence.changedFiles),
-  ], "Missing path");
-}
-
-function evidenceRisks(row: EvaluationEvidenceRow): string {
-  const evidence = evidenceMap(row);
-  return compactList([
-    ...stringList(evidence.risks),
-    ...stringList(evidence.remainingRisks),
-  ], "No risks recorded");
-}
-
-function evidenceTokenRoute(row: EvaluationEvidenceRow): string {
-  const metrics = evidenceMetrics(row);
-  const tokenUsage = asRecord(metrics.tokenUsage ?? row.statistics?.tokenUsage);
-  const routeMetrics = asRecord(metrics.routeMetrics ?? row.statistics?.routeMetrics);
-  const tokenText = Object.keys(tokenUsage).length > 0
-    ? [
-        `tokens ${formatNumber(Number(tokenUsage.totalTokens ?? 0))}`,
-        `in ${formatNumber(Number(tokenUsage.inputTokens ?? 0))}`,
-        `cached ${formatNumber(Number(tokenUsage.cachedInputTokens ?? 0))}`,
-        `out ${formatNumber(Number(tokenUsage.outputTokens ?? 0))}`,
-        `cache ${formatPercentValue(tokenUsage.cacheHitRate)}`,
-        `req ${formatNumber(Number(tokenUsage.requestCount ?? 0))}`,
-      ].join("; ")
-    : "tokens Missing";
-  const routeText = Object.keys(routeMetrics).length > 0
-    ? [
-        `route errors ${formatNumber(Number(routeMetrics.errorCount ?? 0))}`,
-        `rate ${formatPercentValue(routeMetrics.errorRate ?? 0)}`,
-        `route req ${formatNumber(Number(routeMetrics.requestCount ?? 0))}`,
-        `duration ${formatDurationMinutes(Number(routeMetrics.durationMs ?? 0))}`,
-      ].join("; ")
-    : "route Missing";
-  return `${tokenText} | ${routeText}`;
-}
-
-function firstPositiveNumber(...values: unknown[]): number | undefined {
-  for (const value of values) {
-    const number = Number(value);
-    if (Number.isFinite(number) && number > 0) return number;
-  }
-  return undefined;
-}
-
-function evidenceDuration(row: EvaluationEvidenceRow): string {
-  const metrics = evidenceMetrics(row);
-  const routeMetrics = asRecord(metrics.routeMetrics ?? row.statistics?.routeMetrics);
-  return formatDurationMinutes(firstPositiveNumber(
-    row.taskRun?.durationMs,
-    row.statistics?.durationMs,
-    routeMetrics.durationMs,
-    metrics.durationMs,
-  ));
-}
-
-function evidenceRounds(row: EvaluationEvidenceRow): string {
-  const metrics = evidenceMetrics(row);
-  const routeMetrics = asRecord(metrics.routeMetrics ?? row.statistics?.routeMetrics);
-  const tokenUsage = asRecord(metrics.tokenUsage ?? row.statistics?.tokenUsage);
-  const routeRequests = Number(routeMetrics.requestCount ?? 0);
-  const tokenRequests = Number(tokenUsage.requestCount ?? 0);
-  const directRequests = Number(metrics.requestCount ?? 0);
-  const rounds = routeRequests || tokenRequests || directRequests;
-  return rounds > 0 ? formatNumber(rounds) : "Missing";
-}
-
-function evidenceScores(row: EvaluationEvidenceRow): string {
-  const evaluation = row.evaluation;
-  if (!evaluation) return row.taskRun?.evaluationStatus === "pending" ? "Pending evaluation" : "Missing evaluation";
-  return `${evaluation.finalStatus}; score ${Number(evaluation.overallScore || 0).toFixed(1)}; conf ${Number(evaluation.confidence || 0).toFixed(2)}`;
-}
-
-function evidenceGapsCauses(row: EvaluationEvidenceRow): string {
-  const evidence = evidenceMap(row);
-  if (!row.evaluation) {
-    const pendingEvidence = [
-      ...stringList(evidence.skippedChecks),
-      ...stringList(evidence.remainingRisks),
-      ...stringList(evidence.risks),
-    ];
-    if (pendingEvidence.length === 0) return "Pending evaluation; no judgement gaps yet";
-    return `Pending evaluation; ${compactList(pendingEvidence, "no judgement gaps yet")}`;
-  }
-  const analysis = asRecord(row.evaluation?.analysis);
-  const causes = stringList(analysis.primaryCauses);
-  const attribution = asRecord(analysis.attribution);
-  const issues: string[] = [];
-  for (const item of Object.values(attribution)) {
-    issues.push(...stringList(asRecord(item).issues));
-  }
-  if (evidenceWorkflowIdentity(row).startsWith("Missing")) issues.unshift("workflow missing");
-  if (evidenceVerification(row).startsWith("Missing")) issues.unshift("verification evidence missing");
-  return compactList([
-    ...causes,
-    ...issues,
-    ...stringList(evidence.skippedChecks),
-    ...stringList(evidence.remainingRisks),
-  ], "No gaps recorded");
-}
-
-function evidenceStatusClass(row: EvaluationEvidenceRow): string {
-  const status = row.evaluation?.finalStatus || row.statistics?.status || row.taskRun?.submittedStatus || "";
-  return status === "success" ? "chip-green" : status === "failed" ? "chip-red" : status ? "chip-orange" : "chip-purple";
-}
-
-function selectEvidenceRow(row: EvaluationEvidenceRow) {
-  selectedEvidenceRunId.value = row.runId;
-  drawerMode.value = "evidence-dossier";
-}
-
-function roleMetricEntries(record: Record<string, unknown> | undefined | null): Array<[string, unknown]> {
-  if (!record || typeof record !== "object") return [];
-  return Object.entries(record).sort((left, right) => left[0].localeCompare(right[0]));
-}
-
-function topModelsLabel(models: Record<string, number> | undefined | null): string {
-  if (!models || typeof models !== "object") return "-";
-  const entries = Object.entries(models).sort((left, right) => right[1] - left[1]).slice(0, 2);
-  if (entries.length === 0) return "-";
-  return entries.map(([model, count]) => `${model} ?${count}`).join(", ");
-}
-
-function statisticsViewLabel(view: string): string {
-  return {
-    failed: "Failed",
-    successful: "Successful",
-    top_scored: "Top Scored",
-    low_scored: "Low Scored",
-  }[view] ?? view;
-}
-
-function proposalSeverityClass(severity: string): string {
-  switch ((severity || "").toLowerCase()) {
-    case "high":
-      return "chip-red";
-    case "medium":
-      return "chip-orange";
-    default:
-      return "chip-teal";
-  }
-}
-
-function escalationFlags(item: { needsEscalation?: boolean; highRiskWorkflow?: boolean; failedTask?: boolean; escalationReasons?: string[] }): string[] {
-  const flags: string[] = [];
-  if (item.needsEscalation) flags.push("needs-escalation");
-  if (item.highRiskWorkflow) flags.push("high-risk");
-  if (item.failedTask) flags.push("failed-task");
-  for (const reason of item.escalationReasons ?? []) {
-    if (!flags.includes(reason)) flags.push(reason);
-  }
-  return flags;
-}
-
-function boolLabel(value?: boolean): string {
-  return value ? "Yes" : "No";
-}
-
-function proposalStatusClass(status: string): string {
-  switch ((status || "").toLowerCase()) {
-    case "approved":
-      return "chip-green";
-    case "rejected":
-      return "chip-red";
-    case "later":
-      return "chip-purple";
-    default:
-      return "chip-orange";
-  }
-}
-
 const templateDrawerReadOnly = computed(() => {
   return selectedTemplate.value?.kind === "rule" || selectedTemplate.value?.kind === "skill";
 });
@@ -1054,16 +364,12 @@ function pageTitle(page: Page): string {
     agents: "Agents",
     rules: "Rules",
     skills: "Skills",
-    workflows: "Workflows",
     infrastructure: "Infrastructure",
     "model-routes": "Model Proxy",
-    statistics: "Statistics",
-    evaluation: "Evaluation",
     "project-detail": "Overview",
     "project-agents": "Agents",
     "project-rules": "Rules",
     "project-skills": "Skills",
-    "project-workflows": "Workflows",
     "project-knowledge": "Knowledge Base",
   };
   return titles[page];
@@ -1077,57 +383,7 @@ function kindLabel(kind: string): string {
     rules: "Rule",
     skill: "Skill",
     skills: "Skill",
-    workflow: "Workflow",
-    workflows: "Workflow",
   }[kind] ?? kind;
-}
-
-function projectCopyToWorkflowCard(copy: ProjectCopy): WorkflowCard {
-  const graphId = workflowGraphIdForCopy(copy);
-  const summary = workflows.value.find((workflow) => workflow.id === graphId);
-  const template = templateLibrary.value.workflows.find((workflow) => workflow.id === graphId);
-  const isSelectedProjectGraph = activePage.value === "project-workflows" && selectedWorkflowCardKey.value === copy.id;
-  return {
-    key: copy.id,
-    graphId,
-    name: summary?.name ?? template?.name ?? copy.name,
-    status: copy.status,
-    summary: summary?.summary ?? "Project workflow copy with manual sync metadata.",
-    nodeCount: isSelectedProjectGraph && workflowGraph.value ? workflowGraph.value.nodes.length : summary?.nodeCount ?? 0,
-    edgeCount: isSelectedProjectGraph && workflowGraph.value ? workflowGraph.value.edges.length : summary?.edgeCount ?? 0,
-    evaluation: workflowEvaluationFor(graphId, graphId),
-    copy,
-  };
-}
-
-function workflowEvaluationFor(templateId: string, workflowType: string) {
-  const metrics = evaluationSummary.value?.workflowMetrics ?? [];
-  const found = metrics.find((metric) => metric.workflowTemplateId === templateId || metric.workflowType === workflowType);
-  if (!found) return undefined;
-  return {
-    sampleCount: found.sampleCount,
-    averageScore: found.averageScore,
-    successRate: found.successRate,
-  };
-}
-
-function workflowGraphIdForCopy(copy: ProjectCopy): string {
-  return copy.origin?.templateId ?? workflowTemplateIdForProjectCopy(copy) ?? "";
-}
-
-function workflowTemplateIdForProjectCopy(copy: ProjectCopy): string | undefined {
-  if (copy.kind !== "workflow") return undefined;
-  const candidates = new Set(
-    [copy.id, copy.name, copy.path.split(/[\\/]/).pop() ?? ""]
-      .map((value) => value.replace(/\.md$/i, "").trim().toLowerCase())
-      .filter(Boolean),
-  );
-  return templateLibrary.value.workflows.find((workflow) => {
-    const values = [workflow.id, workflow.slug, workflow.name]
-      .map((value) => value.replace(/\.md$/i, "").trim().toLowerCase())
-      .filter(Boolean);
-    return values.some((value) => candidates.has(value));
-  })?.id;
 }
 
 function templateUsageCount(templateId: string): number {
@@ -1147,17 +403,12 @@ function templateFooterChips(item: TemplateItem): string[] {
   if (item.kind === "rule") {
     return [`v${item.version}`];
   }
-  if (item.kind === "workflow") {
-    return [`${templateUsageCount(item.id)} projects`, `v${item.version}`];
-  }
   return [`v${item.version}`];
 }
 
-const systemAgentIds = new Set(["workflow-evaluator", "learning-curator", "model-arbiter", "unity-asset-safety-evaluator", "unity-regression-evaluator", "unity-workflow-evaluator"]);
-
 function agentModelClass(item: TemplateItem): string {
   if (item.kind !== "agent") return "";
-  return [modelClassForTier(item.modelTier), systemAgentIds.has(item.id) ? "system-agent" : ""].filter(Boolean).join(" ");
+  return modelClassForTier(item.modelTier);
 }
 
 function projectCopyModelClass(copy: ProjectCopy): string {
@@ -1177,9 +428,8 @@ function templateForProjectCopy(copy: ProjectCopy): TemplateItem | undefined {
     agent: "agents",
     rule: "rules",
     skill: "skills",
-    workflow: "workflows",
   };
-  const templateId = copy.origin?.templateId ?? (copy.kind === "workflow" ? workflowTemplateIdForProjectCopy(copy) : undefined);
+  const templateId = copy.origin?.templateId;
   if (!templateId) return undefined;
   return templateLibrary.value[kindMap[copy.kind]].find((item) => item.id === templateId);
 }
@@ -1202,287 +452,10 @@ function projectCopyMeta(copy: ProjectCopy): string[] {
 
 function projectCopyFooterChips(copy: ProjectCopy): string[] {
   const template = templateForProjectCopy(copy);
-  if (template && copy.kind !== "workflow") {
+  if (template) {
     return templateFooterChips(template);
   }
   return [`local v${copy.localVersion}`, copy.syncMode];
-}
-
-function workflowEdgePath(edge: WorkflowEdge): string {
-  const endpoints = workflowEdgeEndpoints(edge);
-  if (!endpoints) return "";
-  const { startX, startY, endX, endY, startSide, endSide } = endpoints;
-  if ((startSide === "bottom" && endSide === "top") || (startSide === "top" && endSide === "bottom")) {
-    const midY = startY + (endY - startY) / 2;
-    return `M ${startX} ${startY} L ${startX} ${midY} L ${endX} ${midY} L ${endX} ${endY}`;
-  }
-  if ((startSide === "right" && endSide === "left") || (startSide === "left" && endSide === "right")) {
-    const midX = startX + (endX - startX) / 2;
-    return `M ${startX} ${startY} L ${midX} ${startY} L ${midX} ${endY} L ${endX} ${endY}`;
-  }
-  const horizontalGap = Math.abs(endX - startX);
-  const verticalGap = Math.abs(endY - startY);
-  if (verticalGap >= horizontalGap) {
-    const midY = startY + (endY - startY) / 2;
-    return `M ${startX} ${startY} L ${startX} ${midY} L ${endX} ${midY} L ${endX} ${endY}`;
-  }
-  const midX = startX + (endX - startX) / 2;
-  return `M ${startX} ${startY} L ${midX} ${startY} L ${midX} ${endY} L ${endX} ${endY}`;
-}
-
-function workflowEdgeLabelX(edge: WorkflowEdge): number {
-  const endpoints = workflowEdgeEndpoints(edge);
-  if (!endpoints) return 0;
-  return (endpoints.startX + endpoints.endX) / 2;
-}
-
-function workflowEdgeLabelY(edge: WorkflowEdge): number {
-  const endpoints = workflowEdgeEndpoints(edge);
-  if (!endpoints) return 0;
-  const horizontalGap = Math.abs(endpoints.endX - endpoints.startX);
-  const verticalGap = Math.abs(endpoints.endY - endpoints.startY);
-  return verticalGap >= horizontalGap
-    ? endpoints.startY + (endpoints.endY - endpoints.startY) / 2 - 10
-    : (endpoints.startY + endpoints.endY) / 2 - 10;
-}
-
-function workflowEdgeEndpoints(edge: WorkflowEdge) {
-  const nodes = workflowGraph.value?.nodes ?? [];
-  const from = nodes.find((node) => node.id === edge.from);
-  const to = nodes.find((node) => node.id === edge.to);
-  if (!from || !to) return null;
-  const fromCenterX = from.x + WORKFLOW_NODE_WIDTH / 2;
-  const fromCenterY = from.y + WORKFLOW_NODE_HEIGHT / 2;
-  const toCenterX = to.x + WORKFLOW_NODE_WIDTH / 2;
-  const toCenterY = to.y + WORKFLOW_NODE_HEIGHT / 2;
-  const dx = toCenterX - fromCenterX;
-  const dy = toCenterY - fromCenterY;
-
-  let startSide: "top" | "bottom" | "left" | "right";
-  let endSide: "top" | "bottom" | "left" | "right";
-  const preferredAnchors = workflowPreferredAnchors(edge);
-  if (preferredAnchors) {
-    startSide = preferredAnchors.startSide;
-    endSide = preferredAnchors.endSide;
-  } else if (Math.abs(dy) >= Math.abs(dx)) {
-    startSide = dy >= 0 ? "bottom" : "top";
-    endSide = dy >= 0 ? "top" : "bottom";
-  } else {
-    startSide = dx >= 0 ? "right" : "left";
-    endSide = dx >= 0 ? "left" : "right";
-  }
-
-  const start = workflowNodeAnchor(from, startSide);
-  const end = workflowNodeAnchor(to, endSide);
-  return {
-    startX: start.x,
-    startY: start.y,
-    endX: end.x,
-    endY: end.y,
-    startSide,
-    endSide,
-  };
-}
-
-function workflowPreferredAnchors(edge: WorkflowEdge):
-  | { startSide: "top" | "bottom" | "left" | "right"; endSide: "top" | "bottom" | "left" | "right" }
-  | null {
-  const verticalFlow = new Set([
-    "start->owner",
-    "owner->reproduce",
-    "reproduce->evidence_gate",
-    "evidence_gate->diagnose",
-    "diagnose->patch",
-    "patch->verify",
-    "verify->loop_control",
-    "loop_control->capsule",
-  ]);
-  const rightBranch = new Set([
-    "verify->review",
-    "review->loop_control",
-    "loop_control->exit_gate",
-    "exit_gate->submit",
-  ]);
-  const leftBranch = new Set([
-    "evidence_gate->probe",
-    "probe->exit_gate",
-    "capsule->diagnose",
-  ]);
-  const key = `${edge.from}->${edge.to}`;
-  if (verticalFlow.has(key)) {
-    return { startSide: "bottom", endSide: "top" };
-  }
-  if (rightBranch.has(key)) {
-    return { startSide: "right", endSide: "left" };
-  }
-  if (leftBranch.has(key)) {
-    return { startSide: "left", endSide: "right" };
-  }
-  return null;
-}
-
-function workflowNodeAnchor(node: WorkflowNode, side: "top" | "bottom" | "left" | "right") {
-  switch (side) {
-    case "top":
-      return { x: node.x + WORKFLOW_NODE_WIDTH / 2, y: node.y };
-    case "bottom":
-      return { x: node.x + WORKFLOW_NODE_WIDTH / 2, y: node.y + WORKFLOW_NODE_HEIGHT };
-    case "left":
-      return { x: node.x, y: node.y + WORKFLOW_NODE_HEIGHT / 2 };
-    case "right":
-    default:
-      return { x: node.x + WORKFLOW_NODE_WIDTH, y: node.y + WORKFLOW_NODE_HEIGHT / 2 };
-  }
-}
-
-const workflowStageWidth = computed(() => {
-  const nodes = workflowGraph.value?.nodes ?? [];
-  const maxRight = nodes.reduce((max, node) => Math.max(max, node.x + WORKFLOW_NODE_WIDTH), 0);
-  return Math.max(1180, maxRight + 80);
-});
-
-const workflowStageHeight = computed(() => {
-  const nodes = workflowGraph.value?.nodes ?? [];
-  const maxBottom = nodes.reduce((max, node) => Math.max(max, node.y + WORKFLOW_NODE_HEIGHT), 0);
-  return Math.max(960, maxBottom + 100);
-});
-
-function workflowEdgeKey(edge: WorkflowEdge, index: number): string {
-  return `${edge.from}->${edge.to}:${index}`;
-}
-
-function workflowNodeDisplayName(nodeId: string): string {
-  const node = workflowGraph.value?.nodes.find((item) => item.id === nodeId);
-  return node?.label || nodeId;
-}
-
-function workflowEdgeDisplay(edge: WorkflowEdge): string {
-  const from = workflowNodeDisplayName(edge.from);
-  const to = workflowNodeDisplayName(edge.to);
-  return edge.label ? `${from} --${edge.label}--> ${to}` : `${from} -> ${to}`;
-}
-
-function selectWorkflowEdge(edge: WorkflowEdge, index: number) {
-  selectedNodeId.value = "";
-  selectedEdgeKey.value = workflowEdgeKey(edge, index);
-}
-
-function toggleConnectMode() {
-  workflowConnectMode.value = !workflowConnectMode.value;
-  pendingConnectionFrom.value = "";
-  showToast(workflowConnectMode.value ? "连线模式：先点起点节点，再点目标节点。" : "已退出连线模式");
-}
-
-function handleWorkflowNodeClick(node: WorkflowNode) {
-  if (workflowEditorMode.value && workflowConnectMode.value) {
-    if (!pendingConnectionFrom.value) {
-      pendingConnectionFrom.value = node.id;
-      selectedNodeId.value = node.id;
-      selectedEdgeKey.value = "";
-      showToast(`连线起点：${node.label}`);
-      return;
-    }
-    if (workflowGraph.value) {
-      workflowGraph.value = addWorkflowEdge(workflowGraph.value, pendingConnectionFrom.value, node.id, "next");
-    }
-    pendingConnectionFrom.value = "";
-    workflowConnectMode.value = false;
-    selectedNodeId.value = node.id;
-    selectedEdgeKey.value = "";
-    showToast("已创建连线");
-    return;
-  }
-  selectedNodeId.value = node.id;
-  selectedEdgeKey.value = "";
-}
-
-function startWorkflowNodeDrag(event: PointerEvent, node: WorkflowNode) {
-  selectedNodeId.value = node.id;
-  selectedEdgeKey.value = "";
-  if (!workflowEditorMode.value || workflowConnectMode.value || !workflowStageRef.value) return;
-  const point = workflowStagePoint(event);
-  nodeDragState.value = {
-    nodeId: node.id,
-    pointerId: event.pointerId,
-    offsetX: point.x - node.x,
-    offsetY: point.y - node.y,
-    startX: point.x,
-    startY: point.y,
-    dragging: false,
-  };
-  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-}
-
-function dragWorkflowNode(event: PointerEvent) {
-  if (!nodeDragState.value || !workflowGraph.value) return;
-  const point = workflowStagePoint(event);
-  const movedX = point.x - nodeDragState.value.startX;
-  const movedY = point.y - nodeDragState.value.startY;
-  if (!nodeDragState.value.dragging && Math.hypot(movedX, movedY) < WORKFLOW_DRAG_THRESHOLD) {
-    return;
-  }
-  nodeDragState.value.dragging = true;
-  const nextX = clamp(
-    point.x - nodeDragState.value.offsetX,
-    WORKFLOW_STAGE_PADDING,
-    workflowStageWidth.value - WORKFLOW_NODE_WIDTH - WORKFLOW_STAGE_PADDING,
-  );
-  const nextY = clamp(
-    point.y - nodeDragState.value.offsetY,
-    WORKFLOW_STAGE_PADDING,
-    workflowStageHeight.value - WORKFLOW_NODE_HEIGHT - WORKFLOW_STAGE_PADDING,
-  );
-  workflowGraph.value = moveWorkflowNode(workflowGraph.value, nodeDragState.value.nodeId, nextX, nextY);
-}
-
-function endWorkflowNodeDrag(event: PointerEvent) {
-  if (!nodeDragState.value) return;
-  try {
-    (event.currentTarget as HTMLElement).releasePointerCapture(nodeDragState.value.pointerId);
-  } catch {
-    // Pointer capture may already be released when the pointer leaves the button.
-  }
-  nodeDragState.value = null;
-}
-
-function workflowStagePoint(event: PointerEvent) {
-  const rect = workflowStageRef.value?.getBoundingClientRect();
-  const canvasRect = workflowCanvasRef.value?.getBoundingClientRect();
-  if (!rect || !canvasRect) return { x: 0, y: 0 };
-  return {
-    x: event.clientX - canvasRect.left + (workflowCanvasRef.value?.scrollLeft ?? 0),
-    y: event.clientY - canvasRect.top + (workflowCanvasRef.value?.scrollTop ?? 0),
-  };
-}
-
-function updateSelectedWorkflowNode(patch: WorkflowNodePatch) {
-  if (!workflowGraph.value || !selectedNodeId.value) return;
-  workflowGraph.value = updateWorkflowNode(workflowGraph.value, selectedNodeId.value, patch);
-}
-
-function addNodeFromPalette(preset: WorkflowNodePreset) {
-  if (!workflowGraph.value) return;
-  const offset = workflowGraph.value.nodes.length * 18;
-  workflowGraph.value = addWorkflowNode(workflowGraph.value, preset, 90 + (offset % 260), 80 + (offset % 220));
-  selectedNodeId.value = workflowGraph.value.nodes[workflowGraph.value.nodes.length - 1]?.id ?? "";
-  selectedEdgeKey.value = "";
-}
-
-function deleteSelectedWorkflowEdge() {
-  if (!workflowGraph.value || !selectedEdge.value) return;
-  workflowGraph.value = deleteWorkflowEdge(workflowGraph.value, selectedEdge.value);
-  selectedEdgeKey.value = "";
-  showToast("已删除连线");
-}
-
-function updateSelectedWorkflowEdgeLabel(label: string) {
-  if (!workflowGraph.value || !selectedEdgeKey.value) return;
-  workflowGraph.value = {
-    ...workflowGraph.value,
-    edges: workflowGraph.value.edges.map((edge, index) =>
-      workflowEdgeKey(edge, index) === selectedEdgeKey.value ? { ...edge, label } : edge,
-    ),
-  };
 }
 
 function inputValue(event: Event): string {
@@ -1518,8 +491,6 @@ function kindIcon(kind: string): string {
       rules: "asset-icon-handbook",
       skill: "asset-icon-manual",
       skills: "asset-icon-manual",
-      workflow: "asset-icon-process",
-      workflows: "asset-icon-process",
     }[kind] ?? "asset-icon-process"
   );
 }
@@ -1527,22 +498,6 @@ function kindIcon(kind: string): string {
 function openPage(page: Page) {
   activePage.value = page;
   drawerMode.value = null;
-  if (page !== "workflows") {
-    workflowEditorMode.value = false;
-    workflowConnectMode.value = false;
-    pendingConnectionFrom.value = "";
-  }
-  if (page === "workflows") {
-    void selectWorkflowCard({
-      key: selectedWorkflowId.value,
-      graphId: selectedWorkflowId.value,
-      name: "",
-      status: "",
-      summary: "",
-      nodeCount: 0,
-      edgeCount: 0,
-    });
-  }
 }
 
 function syncProjectGroupSelection(projectId: string) {
@@ -1555,9 +510,6 @@ function openProject(projectId: string) {
   syncProjectGroupSelection(projectId);
   activePage.value = "project-detail";
   drawerMode.value = null;
-  workflowEditorMode.value = false;
-  workflowConnectMode.value = false;
-  pendingConnectionFrom.value = "";
 }
 
 async function openProjectResource(projectId: string, page: Page) {
@@ -1565,9 +517,6 @@ async function openProjectResource(projectId: string, page: Page) {
   syncProjectGroupSelection(projectId);
   activePage.value = page;
   drawerMode.value = null;
-  workflowEditorMode.value = false;
-  workflowConnectMode.value = false;
-  pendingConnectionFrom.value = "";
   if (page === "project-knowledge") {
     await Promise.all([loadKnowledgeExport(projectId), loadKnowledgeSync(projectId)]);
     return;
@@ -1577,10 +526,6 @@ async function openProjectResource(projectId: string, page: Page) {
     ...projectConfigSets.value,
     [projectId]: copies,
   };
-  if (page === "project-workflows") {
-    const card = copies.filter((copy) => copy.kind === "workflow").map(projectCopyToWorkflowCard)[0];
-    if (card) await selectWorkflowCard(card);
-  }
 }
 
 async function loadKnowledgeExport(projectId = currentProject.value?.id ?? "") {
@@ -1617,11 +562,11 @@ async function loadKnowledgeSync(projectId = currentProject.value?.id ?? "") {
     knowledgeProposals.value = proposals;
     selectedKnowledgeProposal.value =
       proposals.find((proposal) => proposal.id === status.pendingProposalId) ??
-      proposals.find((proposal) => proposal.status === "pending") ??
+      proposals.find((proposal) => ["pending", "partially_applied"].includes(proposal.status)) ??
       proposals[0] ??
       null;
     selectedKnowledgeProposalPaths.value =
-      selectedKnowledgeProposal.value?.changes.filter((change) => change.selected).map((change) => change.path) ?? [];
+      selectedKnowledgeProposal.value?.changes.filter((change) => change.selected && !change.applied).map((change) => change.path) ?? [];
   } catch (error) {
     knowledgeError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -1771,7 +716,7 @@ async function runKnowledgeInitialization(mode = "initialize") {
     await loadKnowledgeSync(projectId);
     if (result.proposal) {
       selectedKnowledgeProposal.value = result.proposal;
-      selectedKnowledgeProposalPaths.value = result.proposal.changes.map((change) => change.path);
+      selectedKnowledgeProposalPaths.value = result.proposal.changes.filter((change) => change.selected && !change.applied).map((change) => change.path);
     }
     if (mode === "enrich") {
       // Check and enrich only creates a pending Proposal. Keep that review gate
@@ -1822,7 +767,7 @@ async function checkKnowledgeUpdatesForCurrentProject() {
     await loadKnowledgeSync(projectId);
     if (result.proposal) {
       selectedKnowledgeProposal.value = result.proposal;
-      selectedKnowledgeProposalPaths.value = result.proposal.changes.map((change) => change.path);
+      selectedKnowledgeProposalPaths.value = result.proposal.changes.filter((change) => change.selected && !change.applied).map((change) => change.path);
     }
   } catch (error) {
     knowledgeError.value = error instanceof Error ? error.message : String(error);
@@ -1836,10 +781,11 @@ async function checkKnowledgeUpdatesForCurrentProject() {
 
 function selectKnowledgeProposal(proposal: KnowledgeProposal) {
   selectedKnowledgeProposal.value = proposal;
-  selectedKnowledgeProposalPaths.value = proposal.changes.filter((change) => change.selected).map((change) => change.path);
+  selectedKnowledgeProposalPaths.value = proposal.changes.filter((change) => change.selected && !change.applied).map((change) => change.path);
 }
 
 function toggleKnowledgeProposalPath(path: string) {
+  if (selectedKnowledgeProposal.value?.changes.find((change) => change.path === path)?.applied) return;
   const selected = new Set(selectedKnowledgeProposalPaths.value);
   if (selected.has(path)) selected.delete(path);
   else selected.add(path);
@@ -2101,24 +1047,6 @@ function knowledgeMaintenance(maintenance?: KnowledgeMaintenanceReport | null) {
   };
 }
 
-async function selectWorkflowCard(card: WorkflowCard) {
-  selectedWorkflowCardKey.value = card.key;
-  selectedWorkflowId.value = card.graphId;
-  selectedNodeId.value = "";
-  selectedEdgeKey.value = "";
-  pendingConnectionFrom.value = "";
-  workflowConnectMode.value = false;
-  try {
-    workflowGraph.value =
-      activePage.value === "project-workflows" && currentProject.value && card.copy
-        ? await fetchProjectWorkflowGraph(currentProject.value.id, card.copy.id)
-        : await fetchWorkflowGraph(card.graphId);
-  } catch {
-    workflowGraph.value = null;
-    showToast(`未找到工作流画布：${card.graphId}`);
-  }
-}
-
 function openTemplateDrawer(kind: TemplateKind, item: TemplateItem) {
   selectedTemplateKind.value = kind;
   selectedTemplate.value = item;
@@ -2277,8 +1205,8 @@ async function createTemplateForCurrentPage() {
   const item = await createTemplate(kind, {
     name: `new-${label.toLowerCase()}-${currentTemplateItems.value.length + 1}`,
     summary: `New ${label} template created from Nexus Agents.`,
-    entry: kind === "skills" ? "templates/.claude/skills/new-skill/SKILL.md" : kind === "workflows" ? "templates/.claude/workflows/new-workflow.md" : `templates/.claude/${kind}/new.md`,
-    files: kind === "skills" ? ["templates/.claude/skills/new-skill/SKILL.md"] : kind === "workflows" ? ["templates/.claude/workflows/new-workflow.md"] : [],
+    entry: kind === "skills" ? "templates/.claude/skills/new-skill/SKILL.md" : `templates/.claude/${kind}/new.md`,
+    files: kind === "skills" ? ["templates/.claude/skills/new-skill/SKILL.md"] : [],
   });
   templateLibrary.value = {
     ...templateLibrary.value,
@@ -2622,209 +1550,6 @@ async function detachSelectedProjectCopy() {
   showToast(`已解除模板关联：${copy.name}`);
 }
 
-async function addWorkflowTemplateToProject() {
-  if (!currentProject.value) return;
-  const templateId = selectedWorkflowTemplateId.value || templateLibrary.value.workflows[0]?.id;
-  if (!templateId) {
-    showToast("没有可添加的工作流模板。");
-    return;
-  }
-  const copy = await addProjectCopyFromTemplate(currentProject.value.id, "workflow", templateId);
-  const copies = await fetchProjectConfig(currentProject.value.id);
-  projectConfigSets.value = {
-    ...projectConfigSets.value,
-    [currentProject.value.id]: copies,
-  };
-  const next = copies.find((item) => item.id === copy.id) ?? copy;
-  await selectWorkflowCard(projectCopyToWorkflowCard(next));
-  showToast(`已添加模板工作流到项目：${next.name}`);
-}
-
-async function createWorkflow() {
-  if (activePage.value === "project-workflows") {
-    if (!currentProject.value) return;
-    const result = await createProjectWorkflow(currentProject.value.id, {
-      name: `new workflow ${currentProjectResourceCopies.value.length + 1}`,
-      summary: "New project AI development process.",
-      trigger: "manual",
-    });
-    const copies = await fetchProjectConfig(currentProject.value.id);
-    projectConfigSets.value = {
-      ...projectConfigSets.value,
-      [currentProject.value.id]: copies,
-    };
-    const copy = copies.find((item) => item.id === result.copy.id) ?? result.copy;
-    workflowEditorMode.value = true;
-    await selectWorkflowCard(projectCopyToWorkflowCard(copy));
-    showToast(`已进入新建项目工作流：${copy.name}`);
-    return;
-  }
-  const workflow = await createWorkflowApi({
-    name: `new workflow ${workflows.value.length + 1}`,
-    summary: "New AI development process.",
-    trigger: "manual",
-  });
-  workflows.value = [...workflows.value, workflow];
-  workflowEditorMode.value = true;
-  await selectWorkflowCard({
-    key: workflow.id,
-    graphId: workflow.id,
-    name: workflow.name,
-    status: workflow.status,
-    summary: workflow.summary,
-    nodeCount: workflow.nodeCount,
-    edgeCount: workflow.edgeCount,
-  });
-  showToast(`已进入新建工作流：${workflow.name}`);
-}
-
-async function editWorkflow(card: WorkflowCard) {
-  workflowEditorMode.value = true;
-  await selectWorkflowCard(card);
-  showToast(`已进入编辑模式：${card.name}`);
-}
-
-async function saveWorkflow() {
-  if (!workflowGraph.value) {
-    showToast("没有可保存的工作流画布。");
-    return;
-  }
-  if (activePage.value === "project-workflows") {
-    const copy = selectedWorkflowCard.value?.copy;
-    if (!currentProject.value || !copy) {
-      showToast("请选择项目工作流后再保存。");
-      return;
-    }
-    workflowGraph.value = await updateProjectWorkflowGraph(currentProject.value.id, copy.id, workflowGraph.value);
-    const copies = await fetchProjectConfig(currentProject.value.id);
-    projectConfigSets.value = {
-      ...projectConfigSets.value,
-      [currentProject.value.id]: copies,
-    };
-    selectedWorkflowCardKey.value = copy.id;
-    workflowEditorMode.value = false;
-    showToast(`已保存项目工作流：${workflowGraph.value.name}`);
-    return;
-  }
-  if (activePage.value !== "workflows" || !selectedWorkflowId.value) {
-    showToast("请选择工作流后再保存。");
-    return;
-  }
-  workflowGraph.value = await updateWorkflowGraph(selectedWorkflowId.value, workflowGraph.value);
-  await updateWorkflow(selectedWorkflowId.value, {
-    status: "ready",
-  });
-  workflows.value = await fetchWorkflows();
-  workflowEditorMode.value = false;
-  showToast(`已保存工作流：${workflowGraph.value.name}`);
-}
-
-async function deleteWorkflow(card: WorkflowCard) {
-  if (activePage.value !== "workflows") {
-    if (!currentProject.value || !card.copy) return;
-    await deleteProjectWorkflow(currentProject.value.id, card.copy.id);
-    const copies = await fetchProjectConfig(currentProject.value.id);
-    projectConfigSets.value = {
-      ...projectConfigSets.value,
-      [currentProject.value.id]: copies,
-    };
-    if (selectedWorkflowCardKey.value === card.key) {
-      const next = copies.filter((copy) => copy.kind === "workflow").map(projectCopyToWorkflowCard)[0];
-      if (next) {
-        await selectWorkflowCard(next);
-      } else {
-        workflowGraph.value = null;
-        selectedWorkflowCardKey.value = "";
-      }
-    }
-    showToast(`已删除项目工作流：${card.name}`);
-    return;
-  }
-  await deleteWorkflowApi(card.graphId);
-  workflows.value = workflows.value.filter((workflow) => workflow.id !== card.graphId);
-  if (selectedWorkflowId.value === card.graphId) {
-    const next = workflows.value[0];
-    if (next) {
-      await selectWorkflowCard({
-        key: next.id,
-        graphId: next.id,
-        name: next.name,
-        status: next.status,
-        summary: next.summary,
-        nodeCount: next.nodeCount,
-        edgeCount: next.edgeCount,
-      });
-    } else {
-      workflowGraph.value = null;
-    }
-  }
-  showToast(`已删除工作流：${card.name}`);
-}
-
-async function duplicateWorkflow(card: WorkflowCard) {
-  if (activePage.value !== "workflows") {
-    showToast("项目工作流副本不做模板复制，请回到全局 Workflows 操作。");
-    return;
-  }
-  const duplicated = await duplicateWorkflowApi(card.graphId);
-  workflows.value = [...workflows.value, duplicated];
-  workflowEditorMode.value = true;
-  await selectWorkflowCard({
-    key: duplicated.id,
-    graphId: duplicated.id,
-    name: duplicated.name,
-    status: duplicated.status,
-    summary: duplicated.summary,
-    nodeCount: duplicated.nodeCount,
-    edgeCount: duplicated.edgeCount,
-  });
-  showToast(`已复制工作流：${duplicated.name}`);
-}
-
-function runWorkflow() {
-  workflowRunError.value = "";
-  workflowRunResult.value = null;
-  const draft = buildWorkflowRunDraft({
-    projectId: currentProject.value?.id || (activePage.value === "project-workflows" ? "selected-project" : "global-workflows"),
-    workflowCopyId: selectedWorkflowCard.value?.copy?.id,
-    workflowTemplateId: selectedWorkflowCard.value?.graphId || selectedWorkflowId.value || workflowGraph.value?.id,
-    workflowId: selectedWorkflowId.value || workflowGraph.value?.id,
-    workflowName: selectedWorkflowCard.value?.name || workflowGraph.value?.name,
-    workflowSummary: selectedWorkflowCard.value?.summary,
-    graph: workflowGraph.value
-      ? {
-          id: workflowGraph.value.id,
-          name: workflowGraph.value.name,
-          nodes: workflowGraph.value.nodes,
-          edges: workflowGraph.value.edges,
-        }
-      : null,
-  });
-  workflowRunPayload.value = draft.payload;
-  drawerMode.value = "workflow-run";
-}
-
-async function submitWorkflowRun() {
-  if (!workflowRunPayload.value || workflowRunSubmitting.value) return;
-  workflowRunSubmitting.value = true;
-  workflowRunError.value = "";
-  workflowRunResult.value = null;
-  try {
-    const created = await createTaskRun(workflowRunPayload.value as any);
-    workflowRunResult.value = {
-      id: created.id,
-      workflowType: created.workflowType,
-      projectId: created.projectId,
-    };
-    showToast(`已自动提交 Task Run：${created.workflowType}`);
-  } catch (err) {
-    workflowRunError.value = errorMessage(err);
-    showToast(workflowRunError.value);
-  } finally {
-    workflowRunSubmitting.value = false;
-  }
-}
-
 async function runProxyTest() {
   if (!selectedRoute.value) return;
   proxyResult.value = null;
@@ -2873,46 +1598,18 @@ async function loadData() {
   error.value = "";
   const failures: string[] = [];
 
-  const bootstrapResult = await Promise.allSettled([
+  const results = await Promise.allSettled([
     fetchBootstrap(),
-    fetchWorkflows(),
     fetchModelRoutes(),
     fetchInfrastructure(),
     fetchInfrastructureCatalog(),
-    fetchEvaluationSummary(),
-    fetchLearningCases(),
-    fetchEvaluationProjects(),
-    fetchStatisticsTasks(statisticsView.value, statisticsRange.value),
-    fetchTaskRuns(),
-    fetchEvaluations(),
   ]);
-
-  const [bootstrap, workflowList, routeList, infraList, infraCatalog, evalSummary, caseList, projectHealth, statsTasks, taskRunList, evaluationList] = bootstrapResult;
+  const [bootstrap, routeList, infraList, infraCatalog] = results;
 
   if (bootstrap.status === "fulfilled") {
     applyBootstrap(bootstrap.value);
   } else {
     failures.push(errorMessage(bootstrap.reason));
-  }
-
-  if (workflowList.status === "fulfilled") {
-    workflows.value = workflowList.value;
-    const firstWorkflow = workflowList.value[0];
-    if (firstWorkflow) {
-      selectedWorkflowCardKey.value = firstWorkflow.id;
-      selectedWorkflowId.value = firstWorkflow.id;
-      void selectWorkflowCard({
-        key: firstWorkflow.id,
-        graphId: firstWorkflow.id,
-        name: firstWorkflow.name,
-        status: firstWorkflow.status,
-        summary: firstWorkflow.summary,
-        nodeCount: firstWorkflow.nodeCount,
-        edgeCount: firstWorkflow.edgeCount,
-      });
-    }
-  } else {
-    failures.push(errorMessage(workflowList.reason));
   }
 
   if (routeList.status === "fulfilled") {
@@ -2933,171 +1630,8 @@ async function loadData() {
     failures.push(errorMessage(infraCatalog.reason));
   }
 
-  if (evalSummary.status === "fulfilled") {
-    evaluationSummary.value = evalSummary.value;
-  }
-
-  if (caseList.status === "fulfilled") {
-    learningCases.value = Array.isArray(caseList.value) ? caseList.value : [];
-  }
-
-  if (projectHealth.status === "fulfilled") {
-    evaluationProjects.value = Array.isArray(projectHealth.value.projects) ? projectHealth.value.projects : [];
-    if (!selectedEvaluationProjectId.value && evaluationProjects.value.length > 0) {
-      selectedEvaluationProjectId.value = evaluationProjects.value[0].projectId;
-    }
-  }
-
-  if (statsTasks.status === "fulfilled") {
-    statisticsTasks.value = Array.isArray(statsTasks.value.items) ? statsTasks.value.items : [];
-  }
-
-  if (taskRunList.status === "fulfilled") {
-    taskRuns.value = Array.isArray(taskRunList.value) ? taskRunList.value : [];
-  }
-
-  if (evaluationList.status === "fulfilled") {
-    evaluations.value = Array.isArray(evaluationList.value) ? evaluationList.value : [];
-  }
-
-  if (selectedEvaluationProjectId.value) {
-    try {
-      await loadEvaluationProposals("pending");
-    } catch (err) {
-      failures.push(errorMessage(err));
-    }
-  }
-
   error.value = failures.length > 0 ? failures.join("; ") : "";
   loading.value = false;
-}
-
-async function loadEvaluationProjects() {
-  const result = await fetchEvaluationProjects();
-  evaluationProjects.value = Array.isArray(result.projects) ? result.projects : [];
-  if (!selectedEvaluationProjectId.value && evaluationProjects.value.length > 0) {
-    selectedEvaluationProjectId.value = evaluationProjects.value[0].projectId;
-  }
-  if (selectedEvaluationProjectId.value && !evaluationProjects.value.some((item) => item.projectId === selectedEvaluationProjectId.value)) {
-    selectedEvaluationProjectId.value = evaluationProjects.value[0]?.projectId ?? "";
-  }
-}
-
-async function loadEvaluationProposals(status = "pending") {
-  const projectId = selectedEvaluationProjectId.value || undefined;
-  const result = await fetchEvaluationProposals(projectId, status);
-  evaluationProposals.value = Array.isArray(result.items) ? result.items : [];
-}
-
-async function loadStatisticsTasks() {
-  statisticsLoading.value = true;
-  try {
-    const result = await fetchStatisticsTasks(statisticsView.value, statisticsRange.value);
-    statisticsTasks.value = Array.isArray(result.items) ? result.items : [];
-  } finally {
-    statisticsLoading.value = false;
-  }
-}
-
-async function loadEvaluationEvidence() {
-  const [runsResult, evaluationsResult] = await Promise.all([fetchTaskRuns(), fetchEvaluations()]);
-  taskRuns.value = Array.isArray(runsResult) ? runsResult : [];
-  evaluations.value = Array.isArray(evaluationsResult) ? evaluationsResult : [];
-}
-
-async function deleteSelectedEvidenceRun() {
-  const row = selectedEvidenceRow.value;
-  if (!row) return;
-  if (!window.confirm(`Delete task run ${row.runId}? This also removes its evaluation, reviews, learning cases, and proposals.`)) {
-    return;
-  }
-  evidenceDeleteBusy.value = true;
-  try {
-    await deleteTaskRun(row.runId);
-    selectedEvidenceRunId.value = "";
-    closeDrawer();
-    await Promise.all([
-      loadEvaluationEvidence(),
-      loadEvaluationProjects(),
-      loadEvaluationProposals("pending"),
-      loadStatisticsTasks(),
-      fetchEvaluationSummary().then((summary) => {
-        evaluationSummary.value = summary;
-      }),
-      fetchLearningCases().then((items) => {
-        learningCases.value = Array.isArray(items) ? items : [];
-      }),
-    ]);
-    showToast(`Deleted task run ${row.runId}`);
-  } catch (err) {
-    showToast(errorMessage(err));
-  } finally {
-    evidenceDeleteBusy.value = false;
-  }
-}
-
-async function selectEvaluationProject(projectId: string) {
-  selectedEvaluationProjectId.value = projectId;
-  selectedEvidenceRunId.value = "";
-  await loadEvaluationProposals("pending");
-}
-
-async function reviewProposal(proposal: EvaluationProposal, status: "approved" | "rejected" | "later") {
-  proposalBusyId.value = proposal.id;
-  try {
-    await reviewEvaluationProposal(proposal.id, {
-      status,
-      reviewNote: proposalReviewNote.value.trim() || `${status} via Evaluation panel`,
-    });
-    proposalReviewNote.value = "";
-    await Promise.all([loadEvaluationProjects(), loadEvaluationProposals("pending")]);
-    showToast(`Proposal ${status}: ${proposal.action}`);
-  } catch (err) {
-    showToast(errorMessage(err));
-  } finally {
-    proposalBusyId.value = "";
-  }
-}
-
-function setStatisticsView(view: "failed" | "successful" | "top_scored" | "low_scored") {
-  statisticsView.value = view;
-  void loadStatisticsTasks();
-}
-
-function setStatisticsRange(range: "24h" | "7d" | "30d" | "all") {
-  statisticsRange.value = range;
-  void loadStatisticsTasks();
-}
-
-async function evaluatePendingRuns() {
-  evaluationBusy.value = true;
-  try {
-    const result = await runPendingEvaluations();
-    evaluationSummary.value = await fetchEvaluationSummary();
-    learningCases.value = await fetchLearningCases().then((items) => (Array.isArray(items) ? items : []));
-    await Promise.all([loadEvaluationProjects(), loadStatisticsTasks(), loadEvaluationEvidence()]);
-    if (selectedEvaluationProjectId.value) {
-      await loadEvaluationProposals("pending");
-    }
-    showToast(`Evaluated ${result.evaluated} task runs`);
-  } catch (err) {
-    showToast(errorMessage(err));
-  } finally {
-    evaluationBusy.value = false;
-  }
-}
-
-async function rebuildLearningCases() {
-  learningCaseBusy.value = true;
-  try {
-    const result = await rebuildLearningCaseIndex();
-    learningCases.value = await fetchLearningCases().then((items) => (Array.isArray(items) ? items : []));
-    showToast(`已重建 ${result.indexed} 条学习案例索引`);
-  } catch (err) {
-    showToast(errorMessage(err));
-  } finally {
-    learningCaseBusy.value = false;
-  }
 }
 
 function errorMessage(err: unknown): string {
@@ -3140,9 +1674,6 @@ onMounted(loadData);
         <button class="sidebar-item" :class="{ active: activePage === 'skills' }" type="button" @click="openPage('skills')">
           <span class="sidebar-icon">S</span><span>Skills</span>
         </button>
-        <button class="sidebar-item" :class="{ active: activePage === 'workflows' }" type="button" @click="openPage('workflows')">
-          <span class="sidebar-icon">W</span><span>Workflows</span>
-        </button>
       </div>
 
       <div class="sidebar-section">
@@ -3152,12 +1683,6 @@ onMounted(loadData);
         </button>
         <button class="sidebar-item" :class="{ active: activePage === 'model-routes' }" type="button" @click="openPage('model-routes')">
           <span class="sidebar-icon">M</span><span>Model Proxy</span>
-        </button>
-        <button class="sidebar-item" :class="{ active: activePage === 'statistics' }" type="button" @click="openPage('statistics')">
-          <span class="sidebar-icon">?</span><span>Statistics</span>
-        </button>
-        <button class="sidebar-item" :class="{ active: activePage === 'evaluation' }" type="button" @click="openPage('evaluation')">
-          <span class="sidebar-icon">E</span><span>Evaluation</span>
         </button>
       </div>
 
@@ -3184,7 +1709,6 @@ onMounted(loadData);
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-agents' }" type="button" @click="openProjectResource(project.id, 'project-agents')">Agents</button>
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-rules' }" type="button" @click="openProjectResource(project.id, 'project-rules')">Rules</button>
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-skills' }" type="button" @click="openProjectResource(project.id, 'project-skills')">Skills</button>
-            <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-workflows' }" type="button" @click="openProjectResource(project.id, 'project-workflows')">Workflows</button>
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-knowledge' }" type="button" @click="openProjectResource(project.id, 'project-knowledge')">Knowledge Base</button>
           </div>
         </div>
@@ -3208,7 +1732,7 @@ onMounted(loadData);
         <template v-else>
           <section v-if="activePage === 'projects'" class="page active">
             <div class="page-header">
-              <div class="page-description">统一导入和管理项目自己的 Agents、Rules、Skills、Workflows 配置副本，模板同步保持手动触发。</div>
+              <div class="page-description">统一导入和管理项目自己的 Agents、Rules、Skills 配置副本，模板同步保持手动触发。</div>
               <div class="page-actions">
                 <button class="btn-secondary" type="button" @click="openTemplateInitializer">快速配置新项目</button>
                 <button class="btn-primary" type="button" @click="openImportProjectModal">导入项目</button>
@@ -3260,7 +1784,6 @@ onMounted(loadData);
                 <div class="asset-card-body">
                   <div class="asset-desc">{{ item.summary }}</div>
                   <div class="asset-template-meta">
-                    <span v-if="systemAgentIds.has(item.id)">system-level evaluator</span>
                     <span v-if="item.kind === 'agent'">{{ item.modelTier }}</span>
                     <span v-else-if="item.kind === 'rule'">{{ item.source || item.entry }}</span>
                     <span v-else-if="item.kind === 'skill'">{{ item.source || item.entry }}</span>
@@ -3279,7 +1802,7 @@ onMounted(loadData);
 
           <section v-else-if="activePage === 'project-detail' && currentProject" class="page active">
             <div class="page-header">
-              <div class="page-description">{{ currentProject.name }} 当前展示运行时扫描到的项目配置副本，来源包括 .claude、.codex 和路由规则展开出的工作流。本地导入信息从项目根目录的 .nexus 文件读取。</div>
+              <div class="page-description">{{ currentProject.name }} 当前展示运行时扫描到的项目配置副本，来源包括 .claude、.codex 和项目路由规则。本地导入信息从项目根目录的 .nexus 文件读取。</div>
               <div class="page-actions">
                 <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="syncCurrentProjectTemplates">{{ projectTemplateSyncing ? "同步中..." : "同步 Nexus 模板" }}</button>
                 <button class="btn-secondary" type="button" @click="rescanCurrentProject">重新扫描</button>
@@ -3314,7 +1837,6 @@ onMounted(loadData);
               <div class="stat-card"><div class="stat-icon purple">A</div><div><div class="stat-num">{{ currentProject.configSummary.agents }}</div><div class="stat-label">Agents</div></div></div>
               <div class="stat-card"><div class="stat-icon teal">R</div><div><div class="stat-num">{{ currentProject.configSummary.rules }}</div><div class="stat-label">Rules</div></div></div>
               <div class="stat-card"><div class="stat-icon orange">S</div><div><div class="stat-num">{{ currentProject.configSummary.skills }}</div><div class="stat-label">Skills</div></div></div>
-              <div class="stat-card"><div class="stat-icon pink">W</div><div><div class="stat-num">{{ currentProject.configSummary.workflows }}</div><div class="stat-label">Workflows</div></div></div>
             </div>
             <div class="grid-2 project-overview-grid">
               <section class="panel">
@@ -3332,7 +1854,6 @@ onMounted(loadData);
                   <button class="project-kind-card" type="button" @click="openProjectResource(currentProject.id, 'project-agents')"><span class="asset-icon asset-icon-employee"></span><span><strong>Agents</strong><span>{{ projectCopyCount('agent') }} tracked</span></span><b>{{ currentProject.configSummary.agents }}</b></button>
                   <button class="project-kind-card" type="button" @click="openProjectResource(currentProject.id, 'project-rules')"><span class="asset-icon asset-icon-handbook"></span><span><strong>Rules</strong><span>{{ projectCopyCount('rule') }} tracked</span></span><b>{{ currentProject.configSummary.rules }}</b></button>
                   <button class="project-kind-card" type="button" @click="openProjectResource(currentProject.id, 'project-skills')"><span class="asset-icon asset-icon-manual"></span><span><strong>Skills</strong><span>{{ projectCopyCount('skill') }} tracked</span></span><b>{{ currentProject.configSummary.skills }}</b></button>
-                  <button class="project-kind-card" type="button" @click="openProjectResource(currentProject.id, 'project-workflows')"><span class="asset-icon asset-icon-process"></span><span><strong>Workflows</strong><span>{{ projectCopyCount('workflow') }} tracked</span></span><b>{{ currentProject.configSummary.workflows }}</b></button>
                 </div>
               </section>
             </div>
@@ -3454,13 +1975,24 @@ onMounted(loadData);
                       <ul v-if="knowledgeDiscovery?.proposal.warnings.length" class="knowledge-list">
                         <li v-for="warning in knowledgeDiscovery.proposal.warnings" :key="warning">{{ warning }}</li>
                       </ul>
+                      <div v-if="knowledgeSyncProfile" class="knowledge-schedule-settings">
+                        <label class="knowledge-schedule-toggle">
+                          <input v-model="knowledgeSyncProfile.schedule.enabled" type="checkbox" />
+                          <span>启用定时 KB 增量同步</span>
+                        </label>
+                        <label class="knowledge-schedule-interval">
+                          <span>检查间隔（分钟）</span>
+                          <input v-model.number="knowledgeSyncProfile.schedule.intervalMinutes" class="field-input" type="number" min="1" max="10080" step="1" :disabled="!knowledgeSyncProfile.schedule.enabled" />
+                        </label>
+                        <p class="muted">只读取已提交变更；HEAD 未变化时跳过 OpenWiki 和模型调用。有效 Proposal 会自动应用默认勾选的安全 KB 页面，人工维护页与删除操作留待审阅。</p>
+                      </div>
                     </section>
 
                     <section class="knowledge-sync-section">
                       <div class="knowledge-sync-section-head">
                         <div>
                           <h3>2. 初始化 / 增量检查</h3>
-                          <p class="muted">飞书链接仅在本次初始化或补全中作为辅助依据，不保存到 Setting.yaml，也不会持续同步。</p>
+                          <p class="muted">先通过“采用现有 KB”或“初始化 Proposal”建立提交基线；之后可在扫描策略中启用定时增量同步。</p>
                         </div>
                         <div class="knowledge-sync-actions">
                           <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('adopt')">
@@ -3522,8 +2054,8 @@ onMounted(loadData);
                           <p class="muted">Pending Proposal 不参与稳定知识检索。应用前会再次检查项目路径与当前 HEAD，防止过期结果覆盖。</p>
                         </div>
                         <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || selectedKnowledgeProposal?.status !== 'pending'" @click="rejectSelectedKnowledgeProposal">拒绝</button>
-                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || selectedKnowledgeProposal?.status !== 'pending' || selectedKnowledgeProposalPaths.length === 0" @click="applySelectedKnowledgeProposal">应用所选文件</button>
+                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal?.status || '')" @click="rejectSelectedKnowledgeProposal">拒绝</button>
+                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !selectedKnowledgeProposal?.validation.valid || selectedKnowledgeProposal.validation.errors.length > 0 || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal?.status || '') || selectedKnowledgeProposalPaths.length === 0" @click="applySelectedKnowledgeProposal">应用所选文件</button>
                         </div>
                       </div>
                       <div v-if="knowledgeProposals.length" class="knowledge-proposal-tabs">
@@ -3536,13 +2068,15 @@ onMounted(loadData);
                           <div><span>base</span><strong class="mono">{{ selectedKnowledgeProposal.baseRevision?.slice(0, 12) || "-" }}</strong></div>
                           <div><span>target</span><strong class="mono">{{ selectedKnowledgeProposal.targetRevision.slice(0, 12) }}</strong></div>
                           <div><span>compiler</span><strong>OpenWiki {{ selectedKnowledgeProposal.compilerVersion }}</strong></div>
+                          <div><span>mode</span><strong>{{ selectedKnowledgeProposal.automatic ? "scheduled" : "manual" }}</strong></div>
                           <div><span>validation</span><strong>{{ selectedKnowledgeProposal.validation.valid ? "valid" : "errors" }}</strong></div>
                         </div>
                         <div v-for="change in selectedKnowledgeProposal.changes" :key="change.path" class="knowledge-change-card">
                           <label>
-                            <input type="checkbox" :checked="selectedKnowledgeProposalPaths.includes(change.path)" :disabled="selectedKnowledgeProposal.status !== 'pending'" @change="toggleKnowledgeProposalPath(change.path)" />
+                            <input type="checkbox" :checked="selectedKnowledgeProposalPaths.includes(change.path)" :disabled="change.applied || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal.status)" @change="toggleKnowledgeProposalPath(change.path)" />
                             <span class="chip chip-purple">{{ change.action }}</span>
                             <code>{{ change.path }}</code>
+                            <span v-if="change.applied" class="chip chip-green">applied</span>
                           </label>
                           <details>
                             <summary>查看 before / after</summary>
@@ -3721,355 +2255,6 @@ onMounted(loadData);
                 </div>
               </article>
             </div>
-          </section>
-
-          <section v-else-if="activePage === 'workflows' || activePage === 'project-workflows'" class="page active">
-            <div class="page-header">
-              <div class="page-description">{{ activePage === 'workflows' ? '全局工作流模板库，用来沉淀可复用的 AI 开发工序。' : '项目工作流展示该项目的 Project Config Set 副本和同步状态。' }}</div>
-              <div v-if="activePage === 'workflows'" class="page-actions">
-                <button class="btn-secondary" type="button" @click="runWorkflow">模拟运行</button>
-                <button class="btn-secondary" type="button" :disabled="evaluationBusy" @click="evaluatePendingRuns">
-                  {{ evaluationBusy ? '评估中...' : '评估待处理' }}
-                </button>
-                <button class="btn-secondary" type="button" :disabled="learningCaseBusy" @click="rebuildLearningCases">
-                  {{ learningCaseBusy ? '索引中...' : '重建案例索引' }}
-                </button>
-                <button class="btn-primary" type="button" @click="createWorkflow">新建工作流</button>
-              </div>
-            </div>
-            <div class="workflow-shell">
-              <aside class="panel workflow-library">
-                <div class="panel-header">
-                  <div><div class="panel-title">{{ activePage === 'workflows' ? 'Workflow Library' : 'Project Workflows' }}</div><div class="drawer-subtitle">选择工作流进入画布预览。</div></div>
-                </div>
-                <div class="panel-body">
-                  <input v-model="workflowQuery" class="field-input" type="search" placeholder="查询工作流" />
-                  <div v-if="workflowEditorMode" class="node-palette">
-                    <div class="section-title">Node Palette</div>
-                    <button
-                      v-for="preset in workflowNodePresets"
-                      :key="preset.key"
-                      class="node-palette-item"
-                      :class="`node-${preset.category}`"
-                      type="button"
-                      @click="addNodeFromPalette(preset)"
-                    >
-                      {{ preset.title }}
-                    </button>
-                    <button class="btn-secondary full" :class="{ active: workflowConnectMode }" type="button" @click="toggleConnectMode">
-                      {{ workflowConnectMode ? '退出连线模式' : '连线模式' }}
-                    </button>
-                  </div>
-                  <div class="workflow-list">
-                    <article v-for="card in visibleWorkflowCards" :key="card.key" class="workflow-card" :class="{ active: card.key === selectedWorkflowCardKey }">
-                      <button class="workflow-card-main" type="button" @click="selectWorkflowCard(card)">
-                        <div class="workflow-card-title">{{ card.name }}</div>
-                        <div class="workflow-card-desc">{{ card.summary }}</div>
-                        <div class="workflow-card-meta">
-                          <span class="chip" :class="`chip-${statusTone(card.status)}`">{{ card.status }}</span>
-                          <span class="chip chip-purple">{{ card.nodeCount }} nodes</span>
-                          <span v-if="card.evaluation" class="chip chip-teal">{{ card.evaluation.sampleCount }} runs</span>
-                          <span v-if="card.evaluation" class="chip chip-orange">score {{ card.evaluation.averageScore }}</span>
-                          <span v-if="card.evaluation" class="chip chip-green">{{ card.evaluation.successRate }}% success</span>
-                        </div>
-                      </button>
-                      <div class="workflow-card-actions">
-                        <button class="link-btn" type="button" @click="editWorkflow(card)">编辑</button>
-                        <button v-if="activePage === 'project-workflows' && card.copy" class="link-btn" type="button" @click="openProjectCopyDrawer(card.copy)">同步</button>
-                        <button v-if="activePage === 'workflows'" class="link-btn" type="button" @click="duplicateWorkflow(card)">复制</button>
-                        <button class="link-btn danger" type="button" @click="deleteWorkflow(card)">删除</button>
-                      </div>
-                    </article>
-                  </div>
-                </div>
-              </aside>
-              <section class="workflow-canvas-shell">
-                <div v-if="activePage === 'project-workflows'" class="workflow-canvas-toolbar">
-                  <select v-model="selectedWorkflowTemplateId" class="field-input compact-select workflow-template-select" aria-label="选择工作流模板">
-                    <option value="">选择模板工作流</option>
-                    <option v-for="workflow in templateLibrary.workflows" :key="workflow.id" :value="workflow.id">{{ workflow.name }}</option>
-                  </select>
-                  <button class="btn-secondary" type="button" @click="addWorkflowTemplateToProject">从模板添加</button>
-                  <button class="btn-primary" type="button" @click="createWorkflow">新建工作流</button>
-                </div>
-                <div ref="workflowCanvasRef" class="workflow-canvas">
-                  <div
-                    v-if="workflowGraph"
-                    ref="workflowStageRef"
-                    class="workflow-stage"
-                    :style="{ width: `${workflowStageWidth}px`, minWidth: `${workflowStageWidth}px`, height: `${workflowStageHeight}px`, minHeight: `${workflowStageHeight}px` }"
-                  >
-                  <svg class="workflow-edges" :viewBox="`0 0 ${workflowStageWidth} ${workflowStageHeight}`" :style="{ width: `${workflowStageWidth}px`, height: `${workflowStageHeight}px` }" aria-hidden="true">
-                    <defs>
-                      <marker id="workflow-edge-arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
-                        <path d="M 0 0 L 10 5 L 0 10 z"></path>
-                      </marker>
-                    </defs>
-                    <g>
-                      <path
-                        v-for="(edge, index) in workflowGraph.edges"
-                        :key="workflowEdgeKey(edge, index)"
-                        class="workflow-edge"
-                        :class="{ selected: selectedEdgeKey === workflowEdgeKey(edge, index) }"
-                        :d="workflowEdgePath(edge)"
-                        @click.stop="selectWorkflowEdge(edge, index)"
-                      />
-                    </g>
-                    <g>
-                      <text
-                        v-for="(edge, index) in workflowGraph.edges"
-                        :key="`label-${workflowEdgeKey(edge, index)}`"
-                        class="workflow-edge-label"
-                        :x="workflowEdgeLabelX(edge)"
-                        :y="workflowEdgeLabelY(edge)"
-                      >
-                        {{ edge.label }}
-                      </text>
-                    </g>
-                  </svg>
-                  <button
-                    v-for="node in workflowGraph.nodes"
-                    :key="node.id"
-                    class="workflow-node"
-                    :class="[`node-${node.category}`, { selected: selectedNodeId === node.id }]"
-                    :style="{ left: `${node.x}px`, top: `${node.y}px` }"
-                    type="button"
-                    @click="handleWorkflowNodeClick(node)"
-                    @pointerdown="startWorkflowNodeDrag($event, node)"
-                    @pointermove="dragWorkflowNode"
-                    @pointerup="endWorkflowNodeDrag"
-                    @pointercancel="endWorkflowNodeDrag"
-                  >
-                    <div class="node-head"><span class="node-title">{{ node.label }}</span><span class="node-type-badge">{{ node.type }}</span></div>
-                    <div class="node-body"><div class="node-detail">{{ node.detail }}</div><div class="node-role">{{ node.agent }}</div></div>
-                  </button>
-                </div>
-                  <div v-else class="empty-state">当前工作流没有可预览的画布。</div>
-                </div>
-              </section>
-              <aside class="panel workflow-inspector">
-                <div class="panel-header"><div class="panel-title">{{ selectedNode ? 'Node Config' : selectedEdge ? 'Edge Config' : 'Selected Workflow' }}</div></div>
-                <div class="panel-body" v-if="workflowGraph">
-                  <template v-if="selectedNode">
-                    <label class="field-label">Label
-                      <input class="field-input" :value="selectedNode.label" :readonly="!workflowEditorMode" @input="updateSelectedWorkflowNode({ label: inputValue($event) })" />
-                    </label>
-                    <label class="field-label">Type
-                      <input class="field-input" :value="selectedNode.type" :readonly="!workflowEditorMode" @input="updateSelectedWorkflowNode({ type: inputValue($event) })" />
-                    </label>
-                    <label class="field-label">Category
-                      <select class="field-input" :value="selectedNode.category" :disabled="!workflowEditorMode" @change="updateSelectedWorkflowNode({ category: inputValue($event) })">
-                        <option value="event">event</option>
-                        <option value="action">action</option>
-                        <option value="control">control</option>
-                        <option value="condition">condition</option>
-                        <option value="data">data</option>
-                        <option value="human">human</option>
-                        <option value="decorator">decorator</option>
-                      </select>
-                    </label>
-                    <label class="field-label">Agent
-                      <input class="field-input" :value="selectedNode.agent" :readonly="!workflowEditorMode" @input="updateSelectedWorkflowNode({ agent: inputValue($event) })" />
-                    </label>
-                    <label class="field-label">Detail
-                      <textarea class="field-textarea" :value="selectedNode.detail" :readonly="!workflowEditorMode" @input="updateSelectedWorkflowNode({ detail: inputValue($event) })"></textarea>
-                    </label>
-                    <div class="detail-list">
-                      <div><span>Input</span><strong>request.context</strong></div>
-                      <div><span>Output</span><strong>{{ selectedNode.id }}.result</strong></div>
-                      <div><span>Position</span><strong>{{ selectedNode.x }}, {{ selectedNode.y }}</strong></div>
-                    </div>
-                  </template>
-                  <template v-else-if="selectedEdge">
-                    <label class="field-label">Label
-                      <input class="field-input" :value="selectedEdge.label" :readonly="!workflowEditorMode" @input="updateSelectedWorkflowEdgeLabel(inputValue($event))" />
-                    </label>
-                    <div class="detail-list">
-                      <div><span>From</span><strong>{{ workflowNodeDisplayName(selectedEdge.from) }}</strong></div>
-                      <div><span>To</span><strong>{{ workflowNodeDisplayName(selectedEdge.to) }}</strong></div>
-                    </div>
-                    <button v-if="workflowEditorMode" class="btn-secondary danger full" type="button" @click="deleteSelectedWorkflowEdge">删除连线</button>
-                  </template>
-                  <template v-else>
-                    <strong>{{ workflowGraph.name }}</strong>
-                    <div class="form-hint">{{ workflowGraph.nodes.length }} nodes / {{ workflowGraph.edges.length }} edges</div>
-                    <div v-if="selectedWorkflowCard?.copy" class="detail-list">
-                      <div><span>origin.templateId</span><strong>{{ selectedWorkflowCard.copy.origin?.templateId || 'project-only' }}</strong></div>
-                      <div><span>origin.baseVersion</span><strong>{{ selectedWorkflowCard.copy.origin?.baseVersion || '-' }}</strong></div>
-                      <div><span>origin.baseHash</span><strong>{{ selectedWorkflowCard.copy.origin?.baseHash || '-' }}</strong></div>
-                      <div><span>localVersion</span><strong>{{ selectedWorkflowCard.copy.localVersion }}</strong></div>
-                      <div><span>syncMode</span><strong>{{ selectedWorkflowCard.copy.syncMode }}</strong></div>
-                      <div><span>status</span><strong>{{ selectedWorkflowCard.copy.status }}</strong></div>
-                      <div><span>path</span><strong>{{ selectedWorkflowCard.copy.path }}</strong></div>
-                    </div>
-                    <pre v-if="selectedWorkflowCard?.copy?.diff" class="code-block">{{ selectedWorkflowCard.copy.diff }}</pre>
-                    <pre class="code-block">{{ workflowGraph.edges.map(workflowEdgeDisplay).join('\n') }}</pre>
-                  </template>
-                  <button v-if="workflowEditorMode" class="btn-primary full" type="button" @click="saveWorkflow">保存修改</button>
-                </div>
-              </aside>
-            </div>
-          </section>
-
-          <section v-else-if="activePage === 'statistics'" class="page active">
-            <div class="page-header">
-              <div>
-                <div class="page-title">Statistics</div>
-                <div class="page-description">Query task results and trend signals by time range and score view.</div>
-              </div>
-              <div class="page-actions">
-                <button class="btn-secondary" type="button" :disabled="evaluationBusy" @click="evaluatePendingRuns">
-                  {{ evaluationBusy ? 'Evaluating...' : 'Evaluate Pending' }}
-                </button>
-              </div>
-            </div>
-
-            <section class="panel statistics-panel">
-              <div class="panel-body statistics-panel-body">
-                <div class="statistics-toolbar">
-                  <div class="statistics-filter-group">
-                    <span class="toolbar-label">Time Range</span>
-                    <div class="chip-row">
-                      <button class="btn-secondary" :class="{ active: statisticsRange === '24h' }" type="button" @click="setStatisticsRange('24h')">Last 24h</button>
-                      <button class="btn-secondary" :class="{ active: statisticsRange === '7d' }" type="button" @click="setStatisticsRange('7d')">Last 7d</button>
-                      <button class="btn-secondary" :class="{ active: statisticsRange === '30d' }" type="button" @click="setStatisticsRange('30d')">Last 30d</button>
-                      <button class="btn-secondary" :class="{ active: statisticsRange === 'all' }" type="button" @click="setStatisticsRange('all')">All</button>
-                    </div>
-                  </div>
-                  <div class="statistics-filter-group">
-                    <span class="toolbar-label">View</span>
-                    <div class="chip-row">
-                      <button class="btn-secondary" :class="{ active: statisticsView === 'failed' }" type="button" @click="setStatisticsView('failed')">Failed</button>
-                      <button class="btn-secondary" :class="{ active: statisticsView === 'successful' }" type="button" @click="setStatisticsView('successful')">Successful</button>
-                      <button class="btn-secondary" :class="{ active: statisticsView === 'top_scored' }" type="button" @click="setStatisticsView('top_scored')">Top Scored</button>
-                      <button class="btn-secondary" :class="{ active: statisticsView === 'low_scored' }" type="button" @click="setStatisticsView('low_scored')">Low Scored</button>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="statistics-line-card compact">
-                  <div class="statistics-line-head">
-                    <div>
-                      <div class="section-title">Score Trend</div>
-                      <div class="drawer-subtitle">Recent scores for the selected statistics view.</div>
-                    </div>
-                    <span class="chip chip-green">{{ statisticsViewLabel(statisticsView) }}</span>
-                  </div>
-                  <svg class="statistics-line-chart" :viewBox="`0 0 ${statisticsLineChart.width} ${statisticsLineChart.height}`" role="img" aria-label="statistics score trend">
-                    <line x1="28" y1="192" x2="612" y2="192" class="chart-grid-line" />
-                    <line x1="28" y1="28" x2="28" y2="192" class="chart-grid-line" />
-                    <path :d="statisticsLineChart.path" class="chart-trend-line" />
-                    <g v-for="point in statisticsLineChart.points" :key="`${point.label}-${point.x}`">
-                      <circle :cx="point.x" :cy="point.y" r="5" class="chart-point" />
-                      <text :x="point.x" :y="point.y - 12" class="chart-value" text-anchor="middle">{{ point.value }}</text>
-                      <text :x="point.x" y="210" class="chart-label" text-anchor="middle">{{ point.label }}</text>
-                    </g>
-                  </svg>
-                </div>
-
-                <div class="table-shell">
-                  <table class="task-table">
-                    <thead>
-                      <tr>
-                        <th>Task</th>
-                        <th>Project</th>
-                        <th>Workflow</th>
-                        <th>Status</th>
-                        <th>Score</th>
-                        <th>Model</th>
-                        <th>Arbiter</th>
-                        <th>Flags</th>
-                        <th>Agent</th>
-                        <th>Time</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="item in statisticsTasks" :key="item.runId">
-                        <td>
-                          <div class="task-title-cell">{{ item.taskTitle || item.runId }}</div>
-                          <div class="table-subtext">{{ item.evaluationId || 'pending evaluation' }}</div>
-                        </td>
-                        <td>{{ item.projectId }}</td>
-                        <td>{{ item.workflowType }}</td>
-                        <td><span class="chip" :class="item.status === 'success' ? 'chip-green' : 'chip-orange'">{{ item.status }}</span></td>
-                        <td>{{ Number(item.score || 0).toFixed(1) }}</td>
-                        <td>{{ item.model || '-' }}</td>
-                        <td>
-                          <div class="task-title-cell">{{ item.arbiterModel || '-' }}</div>
-                          <div class="table-subtext">Escalation: {{ item.escalationModel || '-' }}</div>
-                        </td>
-                        <td>
-                          <div class="flag-list">
-                            <span v-for="flag in escalationFlags(item)" :key="`${item.runId}-${flag}`" class="chip chip-teal">{{ flag }}</span>
-                            <span v-if="escalationFlags(item).length === 0" class="table-subtext">-</span>
-                          </div>
-                          <div class="table-subtext">Escalate: {{ boolLabel(item.needsEscalation) }}</div>
-                        </td>
-                        <td>{{ item.agent || '-' }}</td>
-                        <td>{{ formatDateTime(item.createdAt) }}</td>
-                      </tr>
-                      <tr v-if="!statisticsLoading && statisticsTasks.length === 0">
-                        <td colspan="10">
-                          <div class="empty-inline">No task runs found for this view and time range.</div>
-                        </td>
-                      </tr>
-                      <tr v-if="statisticsLoading">
-                        <td colspan="10">
-                          <div class="empty-inline">Loading statistics...</div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </section>
-          </section>
-
-          <section v-else-if="activePage === 'evaluation'" class="page active">
-            <div class="page-header">
-              <div>
-                <div class="page-title">Evaluation Evidence Table</div>
-                <div class="page-description">High-density customer evidence review: task summary, workflow identity, execution context, verification, risks, metrics, scores, and raw evidence.</div>
-              </div>
-              <div class="page-actions">
-                <span class="chip chip-purple">{{ evaluationEvidenceRows.length }} evidence rows</span>
-                <span class="chip chip-orange">{{ evaluationSummary?.pendingRuns ?? 0 }} pending</span>
-                <button class="btn-secondary" type="button" :disabled="evaluationBusy" @click="evaluatePendingRuns">
-                  {{ evaluationBusy ? 'Evaluating...' : 'Evaluate Pending' }}
-                </button>
-              </div>
-            </div>
-
-            <section class="panel evidence-table-panel">
-              <div class="panel-header compact-header">
-                <div>
-                  <div class="panel-title">Customer Evidence</div>
-                  <div class="drawer-subtitle">Header row lists fields; second row explains what each field audits; data starts from the third row. Click any row to open the evidence dossier drawer.</div>
-                </div>
-              </div>
-              <div class="panel-body evidence-table-body">
-                <div class="evidence-audit-help-row">
-                  <span>Task: audit customer-facing summary</span>
-                  <span>Workflow: audit identity and traceability</span>
-                  <span>Verification: audit proof and outcome</span>
-                  <span>Gaps: audit missing evidence and main causes</span>
-                </div>
-                <n-data-table
-                  class="evidence-data-table"
-                  :columns="evidenceTableColumns"
-                  :data="evaluationEvidenceRows"
-                  :row-key="evidenceRowKey"
-                  :row-props="evidenceTableRowProps"
-                  scroll-x="3300"
-                  flex-height
-                  :scrollbar-props="{ trigger: 'none' }"
-                  :single-line="false"
-                  :bordered="false"
-                  size="small"
-                />
-                <div v-if="evaluationEvidenceRows.length === 0" class="empty-inline">No task runs or evaluations found.</div>
-              </div>
-            </section>
           </section>
 
           <section v-else-if="activePage === 'infrastructure'" class="page active">
@@ -4381,75 +2566,8 @@ requires_openai_auth = true</pre>
     </div>
 
     <div v-if="drawerMode" class="drawer-backdrop" @click.self="closeDrawer">
-      <aside class="drawer" :class="{ 'evidence-drawer': drawerMode === 'evidence-dossier' }">
-        <template v-if="drawerMode === 'evidence-dossier' && selectedEvidenceRow">
-          <div class="drawer-header">
-            <div>
-              <div class="drawer-title">Evidence Dossier</div>
-              <div class="drawer-subtitle">{{ evidenceTaskSummary(selectedEvidenceRow) }} / {{ selectedEvidenceRow.runId }}</div>
-            </div>
-            <button class="icon-btn" type="button" @click="closeDrawer">x</button>
-          </div>
-          <div class="drawer-body evidence-dossier">
-            <section class="task-metric-section">
-              <div class="task-metric-title">Task Summary</div>
-              <div class="detail-list compact-detail-list">
-                <div><span>Task</span><strong>{{ evidenceTaskSummary(selectedEvidenceRow) }}</strong></div>
-                <div><span>Run ID</span><strong class="mono">{{ selectedEvidenceRow.runId }}</strong></div>
-                <div><span>Evaluation ID</span><strong class="mono">{{ selectedEvidenceRow.evaluation?.id || 'Missing' }}</strong></div>
-                <div><span>Status</span><strong>{{ selectedEvidenceRow.evaluation?.finalStatus || selectedEvidenceRow.taskRun?.submittedStatus || 'Missing' }}</strong></div>
-                <div><span>Duration</span><strong>{{ formatDurationMinutes(selectedEvidenceRow.taskRun?.durationMs) }}</strong></div>
-              </div>
-            </section>
-
-            <section class="task-metric-section">
-              <div class="task-metric-title">Workflow & Execution</div>
-              <div class="detail-list compact-detail-list">
-                <div><span>Workflow</span><strong>{{ evidenceWorkflowIdentity(selectedEvidenceRow) }}</strong></div>
-                <div><span>Workflow Type</span><strong>{{ evidenceWorkflowType(selectedEvidenceRow) }}</strong></div>
-                <div><span>Agent / Model</span><strong>{{ evidenceAgentModel(selectedEvidenceRow) }}</strong></div>
-                <div><span>Rules / Skills / Tools</span><strong>{{ evidenceRulesSkillsTools(selectedEvidenceRow) }}</strong></div>
-              </div>
-            </section>
-
-            <section class="task-metric-section">
-              <div class="task-metric-title">Evaluation Judgement</div>
-              <div class="proposal-routing-grid">
-                <div><span>Result</span><strong>{{ evidenceScores(selectedEvidenceRow) }}</strong></div>
-                <div><span>Gaps / Causes</span><strong>{{ evidenceGapsCauses(selectedEvidenceRow) }}</strong></div>
-                <div><span>Verification</span><strong>{{ evidenceVerification(selectedEvidenceRow) }}</strong></div>
-                <div><span>Risk</span><strong>{{ evidenceRisks(selectedEvidenceRow) }}</strong></div>
-                <div><span>Path</span><strong>{{ evidencePath(selectedEvidenceRow) }}</strong></div>
-                <div><span>Token / Route</span><strong>{{ evidenceTokenRoute(selectedEvidenceRow) }}</strong></div>
-              </div>
-            </section>
-
-            <details class="raw-json-block" open>
-              <summary>Raw Evidence JSON</summary>
-              <pre>{{ jsonPreview(selectedEvidenceRow.taskRun?.evidence) }}</pre>
-            </details>
-            <details class="raw-json-block">
-              <summary>Raw Context JSON</summary>
-              <pre>{{ jsonPreview(selectedEvidenceRow.taskRun?.context) }}</pre>
-            </details>
-            <details class="raw-json-block">
-              <summary>Raw Metrics JSON</summary>
-              <pre>{{ jsonPreview(selectedEvidenceRow.taskRun?.metrics) }}</pre>
-            </details>
-            <details class="raw-json-block">
-              <summary>Scores / Analysis / Model Policy JSON</summary>
-              <pre>{{ jsonPreview({ scores: selectedEvidenceRow.evaluation?.scores, analysis: selectedEvidenceRow.evaluation?.analysis, modelPolicy: selectedEvidenceRow.evaluation?.modelPolicy }) }}</pre>
-            </details>
-          </div>
-          <div class="drawer-footer">
-            <button class="btn-secondary" type="button" @click="closeDrawer">Close</button>
-            <button class="btn-secondary danger" type="button" :disabled="evidenceDeleteBusy" @click="deleteSelectedEvidenceRun">
-              {{ evidenceDeleteBusy ? 'Deleting...' : 'Delete Task Run' }}
-            </button>
-          </div>
-        </template>
-
-        <template v-else-if="drawerMode === 'template' && selectedTemplate">
+      <aside class="drawer">
+        <template v-if="drawerMode === 'template' && selectedTemplate">
           <div class="drawer-header">
             <div><div class="drawer-title">{{ selectedTemplate.name }}</div><div class="drawer-subtitle">{{ kindLabel(selectedTemplate.kind) }} Template / {{ selectedTemplate.id }}</div></div>
             <button class="icon-btn" type="button" @click="closeDrawer">×</button>
@@ -4660,30 +2778,6 @@ requires_openai_auth = true</pre>
           </div>
         </template>
 
-        <template v-else-if="drawerMode === 'workflow-run'">
-          <div class="drawer-header">
-            <div><div class="drawer-title">模拟运行</div><div class="drawer-subtitle">{{ workflowGraph?.name || selectedWorkflowId }}</div></div>
-            <button class="icon-btn" type="button" @click="closeDrawer">×</button>
-          </div>
-          <div class="drawer-body">
-            <div class="run-steps">
-              <div class="run-step done">接收请求和上下文</div>
-              <div class="run-step done">并行派发 reviewer</div>
-              <div class="run-step active">合并 findings</div>
-              <div class="run-step">等待 human approval</div>
-            </div>
-            <div class="notice">当前已产品化为自动提交 Task Run。点击下方按钮会把当前 Go / Unity workflow 结果自动 POST 到 <code>/api/task-runs</code>。</div>
-            <div v-if="workflowRunError" class="notice danger">{{ workflowRunError }}</div>
-            <div v-if="workflowRunResult" class="notice">已提交：run={{ workflowRunResult.id }} / workflow={{ workflowRunResult.workflowType }} / project={{ workflowRunResult.projectId }}</div>
-            <pre v-if="workflowRunPayload" class="code-block drawer-preview-block compact">{{ JSON.stringify(workflowRunPayload, null, 2) }}</pre>
-          </div>
-          <div class="drawer-footer">
-            <button class="btn-secondary" type="button" @click="closeDrawer">关闭</button>
-            <button class="btn-primary" type="button" :disabled="workflowRunSubmitting || !workflowRunPayload" @click="submitWorkflowRun">
-              {{ workflowRunSubmitting ? '提交中...' : '自动上传 Task Run' }}
-            </button>
-          </div>
-        </template>
       </aside>
     </div>
 

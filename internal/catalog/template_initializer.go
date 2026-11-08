@@ -512,9 +512,6 @@ func includeTemplateInitializationPath(relativePath string, projectType string) 
 		strings.HasPrefix(relativePath, ".opencode/commands/") {
 		return true
 	}
-	if isSharedWorkflowInitializationPath(relativePath) {
-		return true
-	}
 	return projectTypeSpecificTemplatePath(relativePath, projectType)
 }
 
@@ -527,55 +524,17 @@ func isProjectTypeSpecificTemplatePath(relativePath string) bool {
 func projectTypeSpecificTemplatePath(relativePath string, projectType string) bool {
 	switch projectType {
 	case TemplateProjectTypeGo:
-		return strings.HasPrefix(relativePath, ".claude/agents/go-") ||
-			strings.HasPrefix(relativePath, ".codex/agents/go-") ||
-			strings.HasPrefix(relativePath, ".opencode/agents/go-") ||
-			strings.HasPrefix(relativePath, ".claude/rules/go-") ||
-			strings.HasPrefix(relativePath, ".claude/skills/go-") ||
-			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/") ||
-			strings.HasPrefix(relativePath, ".agents/skills/wf-go-") ||
-			strings.HasPrefix(relativePath, ".claude/commands/wf-go-") ||
-			strings.HasPrefix(relativePath, ".claude/workflows/go-")
+		return strings.HasPrefix(relativePath, ".claude/rules/go-") ||
+			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/")
 	case TemplateProjectTypeUnity:
-		return strings.HasPrefix(relativePath, ".claude/agents/unity-") ||
-			strings.HasPrefix(relativePath, ".codex/agents/unity-") ||
-			strings.HasPrefix(relativePath, ".opencode/agents/unity-") ||
-			strings.HasPrefix(relativePath, ".claude/rules/unity-") ||
-			strings.HasPrefix(relativePath, ".claude/rules/uiarchitect/") ||
-			strings.HasPrefix(relativePath, ".claude/skills/unity-") ||
-			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/") ||
-			strings.HasPrefix(relativePath, ".agents/skills/wf-unity-") ||
-			strings.HasPrefix(relativePath, ".claude/commands/wf-unity-") ||
-			strings.HasPrefix(relativePath, ".claude/workflows/wf-unity-") ||
-			strings.HasPrefix(relativePath, ".claude/workflows/unity-ui-quick.")
+		return strings.HasPrefix(relativePath, ".claude/rules/unity-") ||
+			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/")
 	case TemplateProjectTypeDotNet:
-		return strings.HasPrefix(relativePath, ".claude/agents/dotnet-") ||
-			strings.HasPrefix(relativePath, ".codex/agents/dotnet-") ||
-			strings.HasPrefix(relativePath, ".opencode/agents/dotnet-") ||
-			strings.HasPrefix(relativePath, ".claude/rules/dotnet-") ||
-			strings.HasPrefix(relativePath, ".claude/skills/dotnet-") ||
-			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/") ||
-			strings.HasPrefix(relativePath, ".agents/skills/wf-dotnet-") ||
-			strings.HasPrefix(relativePath, ".claude/commands/wf-dotnet-") ||
-			strings.HasPrefix(relativePath, ".claude/workflows/dotnet-")
+		return strings.HasPrefix(relativePath, ".claude/rules/dotnet-") ||
+			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/")
 	default:
 		return false
 	}
-}
-
-func isSharedWorkflowInitializationPath(relativePath string) bool {
-	return strings.HasPrefix(relativePath, ".agents/skills/wf-commit/") ||
-		strings.HasPrefix(relativePath, ".agents/skills/wf-design/") ||
-		strings.HasPrefix(relativePath, ".agents/skills/wf-research/") ||
-		strings.HasPrefix(relativePath, ".agents/skills/wf-subagents/") ||
-		strings.HasPrefix(relativePath, ".claude/commands/wf-commit.") ||
-		strings.HasPrefix(relativePath, ".claude/commands/wf-design.") ||
-		strings.HasPrefix(relativePath, ".claude/commands/wf-research.") ||
-		strings.HasPrefix(relativePath, ".claude/commands/wf-subagents.") ||
-		strings.HasPrefix(relativePath, ".claude/workflows/commit-gate.") ||
-		strings.HasPrefix(relativePath, ".claude/workflows/design.") ||
-		strings.HasPrefix(relativePath, ".claude/workflows/research.") ||
-		strings.HasPrefix(relativePath, ".claude/workflows/subagent-driven-development.")
 }
 
 func isProtectedTemplateInitializationPath(relativePath string) bool {

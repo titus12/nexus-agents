@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "05 代码目录地图"
+description: "review_orchestrator_v2.py 与 cmd/orchestrator 的代码目录地图。"
+resource: KnowledgeBase/project/domains/review-orchestration/05-code-map.md
+tags: [review-orchestration, code-map]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 05 代码目录地图
 
 ## 1. 入口

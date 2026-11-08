@@ -6,8 +6,8 @@ This file is the project-level entry point for AI-assisted work. Keep it short, 
 
 | Tool | Authoritative locations | Purpose |
 |---|---|---|
-| Claude Code | `.claude/` | Claude agents, rules, skills, commands, and workflows. |
-| Codex | `.codex/` and `.agents/skills/` | Codex role definitions and explicit workflow-skill entries. |
+| Claude Code | `.claude/` | Claude agents, rules, and skills. |
+| Codex | `.codex/` and `.agents/skills/` | Codex role definitions and reusable skill entries. |
 | Opencode | `AGENTS.md`, `.claude/skills/`, `.agents/skills/`, and `.opencode/` | Native `AGENTS.md` rules, skill discovery, and tool-specific commands/agents. |
 
 - Do not maintain duplicate `AGENTS.md` copies under tool-specific directories.
@@ -19,28 +19,24 @@ This file is the project-level entry point for AI-assisted work. Keep it short, 
 |---|---|
 | Project-wide AI entry point | `AGENTS.md` |
 | Codex role definitions | `.codex/agents/` |
-| Codex workflow entries | `.agents/skills/wf-*/` |
-| Workflow bodies | `.claude/workflows/` |
 | Shared rules | `.claude/rules/` |
 | Task-specific skills | `.claude/skills/` and `.agents/skills/` |
 | Opencode commands and agents | `.opencode/commands/` and `.opencode/agents/` |
 
 Read the authoritative source instead of copying its content into this file.
 
-## Codex workflow conventions
+## Skill conventions
 
-- Use `$wf-*` when the user explicitly selects a workflow.
-- **Workflows may only be invoked when explicitly requested by the user.** Do not infer, select, or run any `wf-*` workflow from task content, keywords, or default routing; when a workflow may help, suggest it rather than invoking it.
-- Each `wf-*` skill must point to its workflow body in `.claude/workflows/`; the workflow body is the source of truth.
-- Add a workflow skill entry and its workflow body together.
+- Keep each skill independently scoped and discoverable from its own `SKILL.md`.
 - Keep `SKILL.md` and `agents/openai.yaml` as UTF-8 without BOM.
-- Do not maintain a detailed workflow routing table in this file.
 
-## Codex role conventions
+## Codex conventions
 
 - Define Codex roles only in `.codex/agents/`.
-- Do not duplicate role prompts, model choices, or long workflow instructions here.
+- Do not duplicate role prompts, model choices, or long task procedures here.
 - Use subagents, parallel execution, or delegation only when the user explicitly requests it.
+- Codex does not auto-load `.claude/rules/`. The main session must read the rule files that apply to the task by explicit path before changing code (for example `.claude/rules/go-coding.md` for Go, `.claude/rules/test-driven-change.md` for any code change); a role, if the project defines one, does the same.
+- The template library ships no role agents; roles are project-private and live in `.codex/agents/`.
 - Keep model-routing and provider configuration outside project-local role documentation unless the project explicitly owns that configuration.
 
 ## Opencode conventions
@@ -54,9 +50,6 @@ Read the authoritative source instead of copying its content into this file.
   `.opencode/commands/` and `.opencode/agents/`.
 - Invoke skills via Opencode's `skill` tool by name (e.g.
   `nexus-knowledge-retrieval`), not the `$name` Codex trigger.
-- Apply the same explicit-only selection rule to `wf-*` workflows; offer them
-  but do not run them unless the user requests it.
-
 ## Template synchronization
 
 - When changing an AI configuration file in a project, first check whether Nexus `templates/` contains a file with the same relative path and name.

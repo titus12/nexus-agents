@@ -18,14 +18,15 @@ import (
 type ProposalStatus string
 
 const (
-	ProposalPending      ProposalStatus = "pending"
-	ProposalApplied      ProposalStatus = "applied"
-	ProposalRejected     ProposalStatus = "rejected"
-	ProposalStale        ProposalStatus = "stale"
-	ProposalInvalid      ProposalStatus = "invalid"
-	maxProposalFiles                    = 1000
-	maxProposalBytes                    = 8 * 1024 * 1024
-	maxProposalFileBytes                = 1024 * 1024
+	ProposalPending          ProposalStatus = "pending"
+	ProposalPartiallyApplied ProposalStatus = "partially_applied"
+	ProposalApplied          ProposalStatus = "applied"
+	ProposalRejected         ProposalStatus = "rejected"
+	ProposalStale            ProposalStatus = "stale"
+	ProposalInvalid          ProposalStatus = "invalid"
+	maxProposalFiles                        = 1000
+	maxProposalBytes                        = 8 * 1024 * 1024
+	maxProposalFileBytes                    = 1024 * 1024
 )
 
 type KnowledgeProposal struct {
@@ -38,6 +39,7 @@ type KnowledgeProposal struct {
 	ProfileHash     string             `json:"profileHash"`
 	CompilerVersion string             `json:"compilerVersion"`
 	Status          ProposalStatus     `json:"status"`
+	Automatic       bool               `json:"automatic,omitempty"`
 	Changes         []ProposalChange   `json:"changes"`
 	Evidence        []ProposalEvidence `json:"evidence"`
 	Validation      ProposalValidation `json:"validation"`
@@ -53,6 +55,7 @@ type ProposalChange struct {
 	After     string `json:"after,omitempty"`
 	ManagedBy string `json:"managedBy,omitempty"`
 	Selected  bool   `json:"selected"`
+	Applied   bool   `json:"applied,omitempty"`
 }
 
 type ProposalEvidence struct {
@@ -70,7 +73,9 @@ type ProposalValidation struct {
 }
 
 type ApplyProposalInput struct {
-	Paths []string `json:"paths"`
+	Paths             []string `json:"paths"`
+	requireUnchanged  bool
+	preserveSelection bool
 }
 
 func BuildProposal(projectID, projectRoot, branch, baseRevision, targetRevision, profileHash, compilerVersion string, generated map[string][]byte, evidence []ProposalEvidence, validation ProposalValidation) (KnowledgeProposal, error) {
@@ -319,7 +324,7 @@ func trimKnowledgeProposals(directory string, limit int) {
 }
 
 func ApplyProposal(ctx context.Context, runner GitRunner, store *StateStore, projectRoot string, proposal KnowledgeProposal, input ApplyProposalInput) (KnowledgeProposal, error) {
-	if proposal.Status != ProposalPending {
+	if proposal.Status != ProposalPending && proposal.Status != ProposalPartiallyApplied {
 		return proposal, fmt.Errorf("proposal is not pending")
 	}
 	if !proposal.Validation.Valid || len(proposal.Validation.Errors) > 0 {
@@ -358,18 +363,38 @@ func ApplyProposal(ctx context.Context, runner GitRunner, store *StateStore, pro
 		mode    os.FileMode
 	}
 	var backups []fileBackup
+	selectedCount := 0
 	for index := range proposal.Changes {
 		change := &proposal.Changes[index]
-		change.Selected = applyAll || selected[change.Path]
-		if !change.Selected {
+		if change.Applied {
 			continue
 		}
+		selectedForApply := applyAll || selected[change.Path]
+		if !input.preserveSelection {
+			change.Selected = selectedForApply
+		}
+		if !selectedForApply {
+			continue
+		}
+		selectedCount++
 		if !isWritableKnowledgePath(change.Path) {
 			return proposal, fmt.Errorf("proposal contains protected destination %s", change.Path)
 		}
 		target, err := SafeProjectPath(projectRoot, change.Path)
 		if err != nil {
 			return proposal, err
+		}
+		if input.requireUnchanged {
+			current, readErr := os.ReadFile(target)
+			if os.IsNotExist(readErr) {
+				if change.Before != "" || change.Action != "create" {
+					return proposal, fmt.Errorf("proposal destination changed since generation: %s", change.Path)
+				}
+			} else if readErr != nil {
+				return proposal, readErr
+			} else if string(current) != change.Before {
+				return proposal, fmt.Errorf("proposal destination changed since generation: %s", change.Path)
+			}
 		}
 		backup := fileBackup{target: target, mode: 0o644}
 		if info, statErr := os.Stat(target); statErr == nil {
@@ -384,6 +409,9 @@ func ApplyProposal(ctx context.Context, runner GitRunner, store *StateStore, pro
 		}
 		backups = append(backups, backup)
 	}
+	if selectedCount == 0 && input.Paths != nil {
+		return proposal, fmt.Errorf("no unapplied proposal paths were selected")
+	}
 	rollback := func() {
 		for _, backup := range backups {
 			if backup.existed {
@@ -395,7 +423,7 @@ func ApplyProposal(ctx context.Context, runner GitRunner, store *StateStore, pro
 	}
 	for index := range proposal.Changes {
 		change := &proposal.Changes[index]
-		if !change.Selected {
+		if change.Applied || !(applyAll || selected[change.Path]) {
 			continue
 		}
 		target, err := SafeProjectPath(projectRoot, change.Path)
@@ -422,9 +450,22 @@ func ApplyProposal(ctx context.Context, runner GitRunner, store *StateStore, pro
 			rollback()
 			return proposal, fmt.Errorf("unsupported proposal action %q", change.Action)
 		}
+		change.Applied = true
 	}
-	proposal.Status = ProposalApplied
-	proposal.ResolvedAt = time.Now().Format(time.RFC3339)
+	allApplied := true
+	for _, change := range proposal.Changes {
+		if !change.Applied {
+			allApplied = false
+			break
+		}
+	}
+	if allApplied {
+		proposal.Status = ProposalApplied
+		proposal.ResolvedAt = time.Now().Format(time.RFC3339)
+	} else {
+		proposal.Status = ProposalPartiallyApplied
+		proposal.ResolvedAt = ""
+	}
 	if err := store.SaveProposal(proposal); err != nil {
 		return proposal, err
 	}

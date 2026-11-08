@@ -1,5 +1,5 @@
-export type TemplateKind = "agents" | "rules" | "skills" | "workflows";
-export type ProjectCopyKind = "agent" | "rule" | "skill" | "workflow";
+export type TemplateKind = "agents" | "rules" | "skills";
+export type ProjectCopyKind = "agent" | "rule" | "skill";
 export type SyncStatus = "synced" | "project_modified" | "template_updated" | "diverged" | "detached";
 
 export type TemplateItem = {
@@ -41,14 +41,12 @@ export type TemplateLibrary = {
   agents: TemplateItem[];
   rules: TemplateItem[];
   skills: TemplateItem[];
-  workflows: TemplateItem[];
 };
 
 export type ConfigSummary = {
   agents: number;
   rules: number;
   skills: number;
-  workflows: number;
 };
 
 export type KnowledgeSummary = {
@@ -379,55 +377,6 @@ export type BootstrapData = {
   projectConfigSets: ProjectConfigSet;
 };
 
-export type WorkflowSummary = {
-  id: string;
-  name: string;
-  status: string;
-  updatedAt: string;
-  owner: string;
-  trigger: string;
-  tags: string[];
-  summary: string;
-  nodeCount: number;
-  edgeCount: number;
-};
-
-export type WorkflowInput = {
-  name?: string;
-  status?: string;
-  trigger?: string;
-  summary?: string;
-};
-
-export type WorkflowNode = {
-  id: string;
-  type: string;
-  category: string;
-  label: string;
-  agent: string;
-  detail: string;
-  x: number;
-  y: number;
-};
-
-export type WorkflowEdge = {
-  from: string;
-  to: string;
-  label: string;
-};
-
-export type WorkflowGraph = {
-  id: string;
-  name: string;
-  nodes: WorkflowNode[];
-  edges: WorkflowEdge[];
-};
-
-export type ProjectWorkflowCreateResult = {
-  copy: ProjectCopy;
-  graph: WorkflowGraph;
-};
-
 export type ModelRoute = {
   id: string;
   client: string;
@@ -466,311 +415,6 @@ export type InfrastructureItem = {
   executablePath?: string;
   lastCheckedAt?: string;
   output?: string;
-};
-
-export type TaskRun = {
-  id: string;
-  projectId: string;
-  workflowTemplateId?: string;
-  workflowCopyId?: string;
-  workflowType: string;
-  taskTitle?: string;
-  submittedStatus: string;
-  startedAt?: string;
-  endedAt?: string;
-  durationMs?: number;
-  evaluationStatus: string;
-  context?: Record<string, unknown>;
-  metrics?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type TaskRunInput = {
-  projectId: string;
-  sessionId?: string;
-  workflowTemplateId?: string;
-  workflowCopyId?: string;
-  workflowType: string;
-  taskTitle?: string;
-  submittedStatus: string;
-  startedAt?: string;
-  endedAt?: string;
-  durationMs?: number;
-  context?: Record<string, unknown>;
-  metrics?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
-};
-
-export type WorkflowRunSubmitOptions = {
-  projectId?: string;
-  sessionId?: string;
-  workflowCopyId?: string;
-  workflowTemplateId?: string;
-  workflowId?: string;
-  workflowName?: string;
-  workflowSummary?: string;
-  workflowTrigger?: string;
-  graph?: WorkflowGraph | null;
-  context?: {
-    sessionId?: string;
-    model?: string;
-    rules?: string[];
-    skills?: string[];
-    tools?: string[];
-    agent?: string;
-  };
-  metrics?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
-  submittedStatus?: "success" | "partial_success" | "failed" | "cancelled";
-  taskTitle?: string;
-  startedAt?: string;
-  endedAt?: string;
-};
-
-export type Evaluation = {
-  id: string;
-  runId: string;
-  rubricId: string;
-  rubricVersion: string;
-  evaluationLevel: number;
-  finalStatus: string;
-  overallScore: number;
-  confidence: number;
-  scores: Record<string, unknown>;
-  analysis: Record<string, unknown>;
-  modelJudgements?: Record<string, unknown>;
-  modelPolicy?: Record<string, unknown>;
-  createdAt: string;
-  latestReviewStatus?: string;
-  latestReviewScore?: number;
-  latestReviewComment?: string;
-};
-
-export type EvaluationReviewInput = {
-  reviewer?: string;
-  overrideStatus?: string;
-  overrideScore?: number;
-  review?: Record<string, unknown>;
-};
-
-export type EvaluationSummary = {
-  totalRuns: number;
-  evaluatedRuns: number;
-  pendingRuns: number;
-  workflowMetrics: WorkflowEvaluationStat[];
-  topIssues: { issue: string; count: number }[];
-  componentStats: Record<string, { sampleCount: number; averageScore: number }>;
-  dimensionStats: EvaluationDimensionStat[];
-};
-
-export type WorkflowEvaluationStat = {
-  workflowTemplateId: string;
-  workflowType: string;
-  sampleCount: number;
-  averageScore: number;
-  successRate: number;
-};
-
-export type EvaluationDimensionStat = {
-  dimension: "agent" | "model" | "rules" | string;
-  name: string;
-  sampleCount: number;
-  averageScore: number;
-  successRate: number;
-};
-
-export type LearningCase = {
-  id: string;
-  runId: string;
-  evaluationId: string;
-  caseType: string;
-  projectId: string;
-  workflowTemplateId?: string;
-  workflowType: string;
-  title: string;
-  summary: string;
-  path: string[];
-  components: Record<string, unknown>;
-  scores: Record<string, unknown>;
-  tags: string[];
-  retentionClass: string;
-  createdAt: string;
-};
-
-export type LearningCaseHit = {
-  case: LearningCase;
-  similarity: number;
-};
-
-
-export type EvaluationProjectHealth = {
-  projectId: string;
-  totalRuns: number;
-  successRate: number;
-  averageScore: number;
-  failedCount: number;
-  pendingCount: number;
-  proposalCount: number;
-};
-
-export type EvaluationProjectsResponse = {
-  projects: EvaluationProjectHealth[];
-};
-
-export type EvaluationProposal = {
-  id: string;
-  projectId: string;
-  sourceRunId: string;
-  sourceEvaluationId: string;
-  target: string;
-  action: string;
-  reason: string;
-  severity: string;
-  status: string;
-  arbiterModel?: string;
-  escalationModel?: string;
-  needsEscalation?: boolean;
-  escalationReasons?: string[];
-  highRiskWorkflow?: boolean;
-  failedTask?: boolean;
-  createdAt: string;
-  reviewedAt?: string;
-  reviewNote?: string;
-};
-
-export type EvaluationProposalsResponse = {
-  items: EvaluationProposal[];
-};
-
-export type EvaluationProposalReviewInput = {
-  status: "approved" | "rejected" | "later" | "pending" | string;
-  reviewNote?: string;
-};
-
-export type TokenUsageRoleRollup = {
-  requestCount: number;
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-  cacheHitRate: number;
-  outputInputRatio: number;
-  models: Record<string, number>;
-};
-
-export type WorkflowTokenUsage = {
-  workflowRunId: string;
-  requestCount: number;
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-  cacheHitRate: number;
-  outputInputRatio: number;
-  roles: Record<string, TokenUsageRoleRollup>;
-  updatedAt?: string;
-};
-
-export type RouteMetricRoleRollup = {
-  requestCount: number;
-  successCount: number;
-  errorCount: number;
-  errorRate: number;
-  durationMs: number;
-  averageRequestDurationMs: number;
-  requestBytes: number;
-  toolCount: number;
-  inputItemCount: number;
-  toolCallCount: number;
-  models: Record<string, number>;
-};
-
-export type WorkflowRouteMetrics = {
-  workflowRunId: string;
-  requestCount: number;
-  successCount: number;
-  errorCount: number;
-  errorRate: number;
-  durationMs: number;
-  averageRequestDurationMs: number;
-  requestBytes: number;
-  toolCount: number;
-  inputItemCount: number;
-  toolCallCount: number;
-  roles: Record<string, RouteMetricRoleRollup>;
-  updatedAt?: string;
-};
-
-export type StatisticsTaskItem = {
-  runId: string;
-  evaluationId?: string;
-  projectId: string;
-  taskTitle: string;
-  workflowType: string;
-  status: string;
-  score: number;
-  confidence: number;
-  agent?: string;
-  model?: string;
-  rules?: string[];
-  arbiterModel?: string;
-  escalationModel?: string;
-  needsEscalation?: boolean;
-  escalationReasons?: string[];
-  highRiskWorkflow?: boolean;
-  failedTask?: boolean;
-  tokenUsage?: WorkflowTokenUsage;
-  routeMetrics?: WorkflowRouteMetrics;
-  durationMs?: number;
-  createdAt: string;
-};
-
-export type StatisticsTasksResponse = {
-  items: StatisticsTaskItem[];
-};
-
-export type EvaluationEvidenceRow = {
-  runId: string;
-  taskRun?: TaskRun;
-  evaluation?: Evaluation;
-  statistics?: StatisticsTaskItem;
-};
-
-export type WorkflowRunRecord = {
-  id: string;
-  projectId: string;
-  workflowTemplateId: string;
-  workflowCopyID?: string;
-  workflowType: string;
-  taskTitle?: string;
-  status: "running" | "completed" | "failed" | string;
-  startedAt: string;
-  endedAt?: string;
-  durationMs?: number;
-  context?: Record<string, unknown>;
-  metrics?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
-  taskRunId?: string;
-};
-
-export type WorkflowRunStartInput = {
-  projectId: string;
-  workflowTemplateId?: string;
-  workflowCopyId?: string;
-  workflowType: string;
-  taskTitle?: string;
-  context?: Record<string, unknown>;
-  metrics?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
-};
-
-export type WorkflowRunFinishInput = {
-  submittedStatus?: string;
-  context?: Record<string, unknown>;
-  metrics?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
 };
 
 export type KnowledgeScanRule = {
@@ -919,6 +563,7 @@ export type KnowledgeProposalChange = {
   after?: string;
   managedBy?: string;
   selected: boolean;
+  applied?: boolean;
 };
 
 export type KnowledgeProposal = {
@@ -931,6 +576,7 @@ export type KnowledgeProposal = {
   profileHash: string;
   compilerVersion: string;
   status: string;
+  automatic?: boolean;
   changes: KnowledgeProposalChange[];
   evidence: Array<{ kind: string; source: string; summary: string; paths: string[]; revision?: string }>;
   validation: { valid: boolean; errors: string[]; warnings: string[] };

@@ -1,14 +1,6 @@
 import type {
   BootstrapData,
   CodeGraphSetup,
-  Evaluation,
-  EvaluationReviewInput,
-  EvaluationSummary,
-  EvaluationProjectHealth,
-  EvaluationProposal,
-  EvaluationProposalReviewInput,
-  EvaluationProposalsResponse,
-  EvaluationProjectsResponse,
   InfrastructureItem,
   KnowledgeExportData,
   KnowledgeExportManifest,
@@ -30,9 +22,6 @@ import type {
   KnowledgeSyncResult,
   KnowledgeSyncRun,
   KnowledgeSyncState,
-  LearningCase,
-  LearningCaseHit,
-  StatisticsTasksResponse,
   LocalDirectoryPickerResponse,
   LocalDirectoriesResponse,
   ModelRoute,
@@ -45,21 +34,12 @@ import type {
   ProjectInput,
   ProjectRescanResult,
   ProjectTemplateSyncResult,
-  ProjectWorkflowCreateResult,
   TemplateInput,
   TemplateInitializationInput,
   TemplateInitializationPreview,
   TemplateInitializationResult,
   TemplateItem,
   TemplateKind,
-  TaskRun,
-  TaskRunInput,
-  WorkflowRunFinishInput,
-  WorkflowGraph,
-  WorkflowInput,
-  WorkflowRunRecord,
-  WorkflowRunStartInput,
-  WorkflowSummary,
 } from "./types";
 
 async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
@@ -83,109 +63,6 @@ async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function fetchBootstrap(): Promise<BootstrapData> {
   return fetchJSON<BootstrapData>("/api/bootstrap");
-}
-
-export function createTaskRun(input: TaskRunInput): Promise<TaskRun> {
-  const sessionId =
-    (typeof input.sessionId === "string" ? input.sessionId.trim() : "") ||
-    (typeof input.context?.sessionId === "string" ? input.context.sessionId.trim() : "");
-  return fetchJSON<TaskRun>("/api/task-runs", {
-    method: "POST",
-    headers: sessionId ? { "Session-Id": sessionId } : undefined,
-    body: JSON.stringify(input),
-  });
-}
-
-export function fetchTaskRuns(): Promise<TaskRun[]> {
-  return fetchJSON<TaskRun[]>("/api/task-runs");
-}
-
-export async function deleteTaskRun(taskRunId: string): Promise<void> {
-  await fetchJSON<void>(`/api/task-runs/${encodeURIComponent(taskRunId)}`, {
-    method: "DELETE",
-  });
-}
-
-export function startWorkflowRun(input: WorkflowRunStartInput): Promise<WorkflowRunRecord> {
-  return fetchJSON<WorkflowRunRecord>("/api/workflow-runs/start", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function completeWorkflowRun(runId: string, input: WorkflowRunFinishInput): Promise<{ run: WorkflowRunRecord; taskRun: TaskRun }> {
-  return fetchJSON<{ run: WorkflowRunRecord; taskRun: TaskRun }>(`/api/workflow-runs/${encodeURIComponent(runId)}/complete`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function failWorkflowRun(runId: string, input: WorkflowRunFinishInput): Promise<{ run: WorkflowRunRecord; taskRun: TaskRun }> {
-  return fetchJSON<{ run: WorkflowRunRecord; taskRun: TaskRun }>(`/api/workflow-runs/${encodeURIComponent(runId)}/fail`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function fetchEvaluations(): Promise<Evaluation[]> {
-  return fetchJSON<Evaluation[]>("/api/evaluations");
-}
-
-export function runPendingEvaluations(): Promise<{ evaluated: number }> {
-  return fetchJSON<{ evaluated: number }>("/api/evaluations/run-pending", {
-    method: "POST",
-  });
-}
-
-export function fetchEvaluationSummary(): Promise<EvaluationSummary> {
-  return fetchJSON<EvaluationSummary>("/api/evaluations/summary");
-}
-
-export function reviewEvaluation(evaluationId: string, input: EvaluationReviewInput): Promise<unknown> {
-  return fetchJSON<unknown>(`/api/evaluations/${encodeURIComponent(evaluationId)}/review`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-
-export function fetchEvaluationProjects(): Promise<EvaluationProjectsResponse> {
-  return fetchJSON<EvaluationProjectsResponse>("/api/evaluation/projects");
-}
-
-export function fetchEvaluationProposals(projectId?: string, status?: string): Promise<EvaluationProposalsResponse> {
-  const params = new URLSearchParams();
-  if (projectId) params.set("projectId", projectId);
-  if (status) params.set("status", status);
-  const query = params.toString();
-  return fetchJSON<EvaluationProposalsResponse>(`/api/evaluation/proposals${query ? `?${query}` : ""}`);
-}
-
-export function reviewEvaluationProposal(proposalId: string, input: EvaluationProposalReviewInput): Promise<EvaluationProposal> {
-  return fetchJSON<EvaluationProposal>(`/api/evaluation/proposals/${encodeURIComponent(proposalId)}/review`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function fetchStatisticsTasks(view: string, range: string): Promise<StatisticsTasksResponse> {
-  const params = new URLSearchParams({ view, range });
-  return fetchJSON<StatisticsTasksResponse>(`/api/statistics/tasks?${params.toString()}`);
-}
-
-export function fetchLearningCases(): Promise<LearningCase[]> {
-  return fetchJSON<LearningCase[]>("/api/learning-cases");
-}
-
-export function searchLearningCases(query: string, limit = 5): Promise<LearningCaseHit[]> {
-  const params = new URLSearchParams({ q: query, limit: String(limit) });
-  return fetchJSON<LearningCaseHit[]>(`/api/learning-cases/search?${params.toString()}`);
-}
-
-export function rebuildLearningCaseIndex(): Promise<{ indexed: number }> {
-  return fetchJSON<{ indexed: number }>("/api/learning-cases/rebuild-index", {
-    method: "POST",
-  });
 }
 
 export function fetchProjects(): Promise<Project[]> {
@@ -476,71 +353,6 @@ export function updateTemplate(kind: TemplateKind, templateId: string, input: Te
 
 export async function deleteTemplate(kind: TemplateKind, templateId: string): Promise<void> {
   await fetchJSON<void>(`/api/templates/${kind}/${encodeURIComponent(templateId)}`, {
-    method: "DELETE",
-  });
-}
-
-export function fetchWorkflows(): Promise<WorkflowSummary[]> {
-  return fetchJSON<WorkflowSummary[]>("/api/workflows");
-}
-
-export function createWorkflow(input: WorkflowInput): Promise<WorkflowSummary> {
-  return fetchJSON<WorkflowSummary>("/api/workflows", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function updateWorkflow(workflowId: string, input: WorkflowInput): Promise<WorkflowSummary> {
-  return fetchJSON<WorkflowSummary>(`/api/workflows/${encodeURIComponent(workflowId)}`, {
-    method: "PUT",
-    body: JSON.stringify(input),
-  });
-}
-
-export function duplicateWorkflow(workflowId: string): Promise<WorkflowSummary> {
-  return fetchJSON<WorkflowSummary>(`/api/workflows/${encodeURIComponent(workflowId)}/duplicate`, {
-    method: "POST",
-  });
-}
-
-export async function deleteWorkflow(workflowId: string): Promise<void> {
-  await fetchJSON<void>(`/api/workflows/${encodeURIComponent(workflowId)}`, {
-    method: "DELETE",
-  });
-}
-
-export function fetchWorkflowGraph(workflowId: string): Promise<WorkflowGraph> {
-  return fetchJSON<WorkflowGraph>(`/api/workflows/${encodeURIComponent(workflowId)}`);
-}
-
-export function updateWorkflowGraph(workflowId: string, graph: WorkflowGraph): Promise<WorkflowGraph> {
-  return fetchJSON<WorkflowGraph>(`/api/workflows/${encodeURIComponent(workflowId)}/graph`, {
-    method: "PUT",
-    body: JSON.stringify(graph),
-  });
-}
-
-export function fetchProjectWorkflowGraph(projectId: string, copyId: string): Promise<WorkflowGraph> {
-  return fetchJSON<WorkflowGraph>(`/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}/graph`);
-}
-
-export function updateProjectWorkflowGraph(projectId: string, copyId: string, graph: WorkflowGraph): Promise<WorkflowGraph> {
-  return fetchJSON<WorkflowGraph>(`/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}/graph`, {
-    method: "PUT",
-    body: JSON.stringify(graph),
-  });
-}
-
-export function createProjectWorkflow(projectId: string, input: WorkflowInput): Promise<ProjectWorkflowCreateResult> {
-  return fetchJSON<ProjectWorkflowCreateResult>(`/api/projects/${encodeURIComponent(projectId)}/config/workflows`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export async function deleteProjectWorkflow(projectId: string, copyId: string): Promise<void> {
-  await fetchJSON<void>(`/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}`, {
     method: "DELETE",
   });
 }

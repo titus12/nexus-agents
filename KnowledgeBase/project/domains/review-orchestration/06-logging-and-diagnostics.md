@@ -1,3 +1,12 @@
+---
+type: Guide
+title: "06 日志、持久化与故障诊断"
+description: "日志、持久化文件与故障诊断方法，含故障证据表。"
+resource: KnowledgeBase/project/domains/review-orchestration/06-logging-and-diagnostics.md
+tags: [review-orchestration, logging, diagnostics]
+timestamp: 2026-11-07T15:00:00+08:00
+managedBy: human
+---
 # 06 日志、持久化与故障诊断
 
 ## 1. 本地 orchestrator 日志
