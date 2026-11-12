@@ -370,6 +370,98 @@ export type ProjectTemplateSyncResult = ProjectRescanResult & {
   skipped: number;
 };
 
+export type ProjectTemplateSyncAction =
+  | "create"
+  | "update"
+  | "delete"
+  | "unchanged"
+  | "preserve_modified"
+  | "preserve_unmanaged"
+  | "skip_project_type"
+  | "skip_protected";
+
+export type ProjectTemplateSyncFile = {
+  path: string;
+  action: ProjectTemplateSyncAction | string;
+  reason: string;
+  templateHash?: string;
+  targetHash?: string;
+};
+
+export type ProjectTemplateSyncPreview = {
+  planId: string;
+  projectId: string;
+  projectName: string;
+  projectType: string;
+  manifestSchemaVersion: number;
+  templateRevision: string;
+  lastSyncedRevision?: string;
+  lastSyncedAt?: string;
+  created: number;
+  updated: number;
+  deleted: number;
+  unchanged: number;
+  preserved: number;
+  skipped: number;
+  files: ProjectTemplateSyncFile[];
+};
+
+export type ProjectTemplateSyncApplyResult = ProjectRescanResult & {
+  created: number;
+  updated: number;
+  deleted: number;
+  unchanged: number;
+  preserved: number;
+  skipped: number;
+  templateRevision: string;
+  syncedAt: string;
+};
+
+export type ProjectTemplateReverseSyncAction =
+  | "promote"
+  | "conflict"
+  | "unchanged"
+  | "nexus_ahead"
+  | "source_removed"
+  | "project_missing"
+  | "skip_project_type"
+  | "skip_protected"
+  | "skip_unsafe";
+
+export type ProjectTemplateReverseSyncFile = {
+  path: string;
+  action: ProjectTemplateReverseSyncAction | string;
+  reason: string;
+  baseHash?: string;
+  projectHash?: string;
+  nexusHash?: string;
+};
+
+export type ProjectTemplateReverseSyncPreview = {
+  planId: string;
+  projectId: string;
+  projectName: string;
+  projectType: string;
+  manifestSchemaVersion: number;
+  templateRevision: string;
+  lastSyncedRevision?: string;
+  lastSyncedAt?: string;
+  promoted: number;
+  conflicts: number;
+  unchanged: number;
+  skipped: number;
+  files: ProjectTemplateReverseSyncFile[];
+};
+
+export type ProjectTemplateReverseSyncApplyResult = ProjectRescanResult & {
+  promoted: number;
+  conflicts: number;
+  unchanged: number;
+  skipped: number;
+  templateRevision: string;
+  syncedAt: string;
+};
+
 export type BootstrapData = {
   templateLibrary: TemplateLibrary;
   projects: Project[];

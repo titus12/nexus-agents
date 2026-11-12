@@ -259,6 +259,19 @@ tr:last-child td { border-bottom: none; }
   background: rgba(255, 255, 255, 0.025);
 }
 .sync-summary-count { margin-top: 8px; font-size: 25px; line-height: 1; font-weight: 780; }
+.template-sync-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; }
+.template-sync-summary .sync-summary-card { min-height: 70px; padding: 9px 10px; }
+.template-sync-summary .sync-summary-count { font-size: 22px; }
+.template-sync-preview-body { display: grid; gap: 14px; }
+.template-sync-version { margin-top: 6px; color: var(--text-secondary); font-size: 12px; }
+.template-sync-direction-switch { display: flex; gap: 8px; padding: 0 20px; }
+.template-sync-direction-switch .is-selected { border-color: var(--accent, #38bdf8); color: var(--text-primary); background: rgba(56, 189, 248, 0.12); }
+.template-sync-file-list { display: grid; gap: 8px; }
+.template-sync-file { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: rgba(255, 255, 255, 0.025); }
+.template-sync-file-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.template-sync-file-path { min-width: 0; overflow-wrap: anywhere; }
+.template-sync-file p { margin: 7px 0 4px; color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+.template-sync-file small { display: block; overflow-wrap: anywhere; }
 .project-kind-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .project-kind-card {
   width: 100%;
@@ -2551,6 +2564,25 @@ tr:last-child td { border-bottom: none; }
 .knowledge-run-row:hover {
   border-color: rgba(148, 163, 184, 0.46);
   background: rgba(108, 99, 255, 0.08);
+}
+
+.knowledge-run-error {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 8px;
+  background: rgba(248, 113, 113, 0.08);
+}
+
+.knowledge-run-error pre {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
 }
 
 .knowledge-policy-row small,

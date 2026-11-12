@@ -52,6 +52,7 @@ type Frontmatter struct {
 	Timestamp      string          `json:"timestamp,omitempty"`
 	ManagedBy      string          `json:"managedBy,omitempty"`
 	SourcePaths    []string        `json:"sourcePaths,omitempty"`
+	Symbols        []string        `json:"symbols,omitempty"`
 	SourceRevision string          `json:"sourceRevision,omitempty"`
 	GeneratedBy    string          `json:"generatedBy,omitempty"`
 	Routing        RoutingMetadata `json:"routing,omitempty"`

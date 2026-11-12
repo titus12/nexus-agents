@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -53,9 +55,9 @@ func TestOpenWikiRunsInSnapshotAndNormalizesOnlyOpenWiki(t *testing.T) {
 	runGit(t, project, "add", ".")
 	runGit(t, project, "commit", "-m", "initial")
 	openWiki := &OpenWiki{
-		Version: "0.2.0", Timeout: time.Second, Workspaces: &WorkspaceManager{},
+		Version: "0.3.3", Timeout: time.Second, Workspaces: &WorkspaceManager{},
 		Runner: fakeCommandRunner{
-			version: CommandResult{Stdout: "openwiki v0.2.0"},
+			version: CommandResult{Stdout: "openwiki v0.3.3"},
 			onRun: func(directory string) {
 				writeFile(t, directory, "AGENTS.md", "side effect")
 				writeFile(t, directory, "openwiki/index.md", "---\ntype: Documentation Index\ntitle: OpenWiki\n---\n# Index\n")
@@ -100,7 +102,7 @@ func TestOpenWikiRunsInSnapshotAndNormalizesOnlyOpenWiki(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dataRoot, "p", "workspaces", "r")); !os.IsNotExist(err) {
 		t.Fatalf("workspace was not cleaned after compilation: %v", err)
 	}
-	AnnotateProvenance(bundle.Files, "abc123", "0.2.0")
+	AnnotateProvenance(bundle.Files, "abc123", "0.3.3")
 	auth := string(bundle.Files["KnowledgeBase/project/domains/auth/index.md"])
 	for _, expected := range []string{
 		"type: Domain",
@@ -159,9 +161,9 @@ func TestOpenWikiRepairsThinDomainPages(t *testing.T) {
 	runGit(t, project, "commit", "-m", "initial")
 	runCalls := 0
 	openWiki := &OpenWiki{
-		Version: "0.2.0", Timeout: 2 * time.Second, Workspaces: &WorkspaceManager{},
+		Version: "0.3.3", Timeout: 2 * time.Second, Workspaces: &WorkspaceManager{},
 		Runner: fakeCommandRunner{
-			version: CommandResult{Stdout: "openwiki v0.2.0"},
+			version: CommandResult{Stdout: "openwiki v0.3.3"},
 			onRun: func(directory string) {
 				runCalls++
 				writeFile(t, directory, "openwiki/index.md", "# Domains\n")
@@ -208,9 +210,9 @@ func TestOpenWikiRepairsMissingBilingualDomainAliases(t *testing.T) {
 	runCalls := 0
 	var repairPrompt string
 	openWiki := &OpenWiki{
-		Version: "0.2.0", Timeout: 2 * time.Second, Workspaces: &WorkspaceManager{},
+		Version: "0.3.3", Timeout: 2 * time.Second, Workspaces: &WorkspaceManager{},
 		Runner: fakeCommandRunner{
-			version: CommandResult{Stdout: "openwiki v0.2.0"},
+			version: CommandResult{Stdout: "openwiki v0.3.3"},
 			onCommand: func(args []string) {
 				if len(args) > 0 {
 					repairPrompt = args[len(args)-1]
@@ -390,6 +392,21 @@ func TestOpenWikiPreservesExplicitDomainRoutingAliases(t *testing.T) {
 	}
 }
 
+func TestOpenWikiPreservesBlockListDomainRoutingAliases(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "openwiki/index.md", "# Domains\n")
+	writeFile(t, root, "openwiki/domains/account-authentication/domain.md", "---\ntype: Domain\ntitle: Account authentication\ndescription: Authorizes platform accounts.\nresource: Assets/EntrixAuth.cs\ntags:\n  - identity\ntimestamp: 2026-11-11T02:37:40Z\nrouting:\n  aliases:\n    zh:\n      - 账号认证\n      - 登录渠道切换\n    en:\n      - account authentication\n      - authentication channel switching\n---\n# Account authentication\n\nEntrixAuth authorizes platform and channel-based accounts, keeps the active UID and token, and reports experiment assignments after successful authorization.\n")
+	files, _, err := ReadAndNormalizeOpenWiki(root, "KnowledgeBase/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := string(files["KnowledgeBase/project/domains/account-authentication/index.md"])
+	fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+	if !ok || len(fm.Routing.Aliases.ZH) != 2 || len(fm.Routing.Aliases.EN) != 2 {
+		t.Fatalf("block-list aliases were not preserved: %#v\n%s", fm.Routing.Aliases, domain)
+	}
+}
+
 func TestOpenWikiReplacesEmptyDomainRoutingAliasesWithoutDroppingKeywords(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "openwiki/index.md", "# Domains\n")
@@ -424,9 +441,9 @@ func TestOpenWikiUsesInitForInitializeAndUpdateForUpdate(t *testing.T) {
 			runGit(t, project, "commit", "-m", "initial")
 			var commandArgs []string
 			openWiki := &OpenWiki{
-				Version: "0.2.0", Timeout: time.Second, Workspaces: &WorkspaceManager{},
+				Version: "0.3.3", Timeout: time.Second, Workspaces: &WorkspaceManager{},
 				Runner: fakeCommandRunner{
-					version: CommandResult{Stdout: "openwiki v0.2.0"},
+					version: CommandResult{Stdout: "openwiki v0.3.3"},
 					onCommand: func(args []string) {
 						commandArgs = args
 					},
@@ -469,9 +486,9 @@ func TestOpenWikiRedactsSecretsOnFailure(t *testing.T) {
 	runGit(t, project, "add", ".")
 	runGit(t, project, "commit", "-m", "initial")
 	openWiki := &OpenWiki{
-		Version: "0.2.0", Workspaces: &WorkspaceManager{},
+		Version: "0.3.3", Workspaces: &WorkspaceManager{},
 		Runner: fakeCommandRunner{
-			version: CommandResult{Stdout: "0.2.0"},
+			version: CommandResult{Stdout: "0.3.3"},
 			run:     CommandResult{Stdout: "provider rejected inherited-secret-value", Stderr: "bad token secret-value"},
 			runErr:  errors.New("exit 1"),
 		},
@@ -589,3 +606,337 @@ func TestWorkspacePrepareChunksLargeManifests(t *testing.T) {
 		t.Fatalf("temporary archives not cleaned up: %#v (%v)", leftovers, err)
 	}
 }
+
+type funcCommandRunner func(directory string, args []string) (CommandResult, error)
+
+func (f funcCommandRunner) Run(ctx context.Context, directory string, environment map[string]string, name string, args ...string) (CommandResult, error) {
+	if len(args) == 1 && args[0] == "--help" {
+		return CommandResult{Stdout: "openwiki v0.3.3"}, nil
+	}
+	return f(directory, args)
+}
+
+func modularDomainPage(title, zh, en string) string {
+	return modularDomainPageWithBody(title, zh, en, "# "+title+"\n\n"+
+		title+" owns its entrypoints, state, and verification. Source facts come from `internal/x.go`, the HTTP handlers, and the storage layer. Changes require focused unit tests, integration tests for the HTTP boundary, and review of the related capabilities that depend on its contracts. Failure responses must not leak credentials, and every public entrypoint is documented alongside its owner.\n\n"+
+		"## "+strings.Join(requiredDomainSections, "\n\nNone found.\n\n## ")+"\n\nNone found.\n")
+}
+
+func modularDomainPageWithBody(title, zh, en, body string) string {
+	return "---\ntype: Domain\ntitle: " + title + "\ndescription: " + title + " capability.\nresource: internal/x.go\ntags: [x]\ntimestamp: 2026-07-19T00:00:00Z\nrouting:\n  aliases:\n    zh: [" + zh + "]\n    en: [" + en + "]\n---\n" + body
+}
+
+func TestMissingDomainSections(t *testing.T) {
+	if missing := missingDomainSections("## Responsibility and boundary\n\nx\n\n## constraints\n"); len(missing) != len(requiredDomainSections)-2 {
+		t.Fatalf("headings must match case-insensitively, missing = %v", missing)
+	}
+	if missing := missingDomainSections(strings.Join(requiredDomainSections, "\n")); len(missing) != len(requiredDomainSections) {
+		t.Fatalf("headings need the level-two marker, missing = %v", missing)
+	}
+}
+
+func TestOpenWikiModularRepairsMissingDomainSections(t *testing.T) {
+	project := initRepository(t)
+	writeFile(t, project, "a.go", "package a\n")
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "initial")
+	flat := modularDomainPageWithBody("Alpha", "阿尔法", "alpha", "# Alpha\n\n"+strings.Repeat("Alpha owns its entrypoints and state. ", 12)+"\n")
+	repaired := false
+	runner := funcCommandRunner(func(directory string, args []string) (CommandResult, error) {
+		prompt := args[len(args)-1]
+		switch {
+		case strings.HasPrefix(prompt, "Planning pass only"):
+			writeFile(t, directory, "openwiki/PLAN.json", `{"domains":[{"slug":"alpha","title":"Alpha","summary":"a","paths":["a.go"]}]}`)
+		case strings.Contains(prompt, "Repair Domain page structure"):
+			repaired = true
+			writeFile(t, directory, "openwiki/domains/alpha/domain.md", modularDomainPage("Alpha", "阿尔法", "alpha"))
+		default:
+			writeFile(t, directory, "openwiki/domains/alpha/domain.md", flat)
+		}
+		return CommandResult{}, nil
+	})
+	openWiki := &OpenWiki{Version: "0.3.3", Timeout: time.Minute, Workspaces: &WorkspaceManager{}, Runner: runner, Modular: true, RetryDelay: time.Millisecond}
+	bundle, err := openWiki.Initialize(context.Background(), CompileInput{
+		ProjectID: "p", RunID: "r", ProjectRoot: project, Revision: "HEAD", DataRoot: t.TempDir(),
+		KnowledgeRoot: "KnowledgeBase/project", ScanManifest: []string{"a.go"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repaired {
+		t.Fatal("a page without the required sections must trigger the structure repair pass")
+	}
+	if got := string(bundle.Files["KnowledgeBase/project/domains/alpha/index.md"]); !strings.Contains(got, "## Change guide") {
+		t.Fatalf("repaired page lacks the Change guide section:\n%s", got)
+	}
+}
+
+func TestOpenWikiModularGeneratesDomainsAndResumesFromCache(t *testing.T) {
+	project := initRepository(t)
+	writeFile(t, project, "a.go", "package a\n")
+	writeFile(t, project, "b.go", "package b\n")
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "initial")
+	dataRoot := t.TempDir()
+	planCalls := 0
+	domainCalls := map[string]int{}
+	failBeta := true
+	runner := funcCommandRunner(func(directory string, args []string) (CommandResult, error) {
+		prompt := args[len(args)-1]
+		switch {
+		case strings.HasPrefix(prompt, "Planning pass only"):
+			planCalls++
+			writeFile(t, directory, "openwiki/PLAN.json", `{"domains":[{"slug":"alpha","title":"Alpha","summary":"a","paths":["a.go"]},{"slug":"beta","title":"Beta","summary":"b","paths":["b.go","not-in-manifest.go"]},{"slug":"index","title":"bad"}]}`)
+		case strings.Contains(prompt, "Domain slug: alpha"):
+			domainCalls["alpha"]++
+			writeFile(t, directory, "openwiki/domains/alpha/domain.md", modularDomainPage("Alpha", "阿尔法", "alpha"))
+		case strings.Contains(prompt, "Domain slug: beta"):
+			domainCalls["beta"]++
+			if failBeta {
+				return CommandResult{Stderr: "upstream overloaded"}, errors.New("exit status 1")
+			}
+			writeFile(t, directory, "openwiki/domains/beta/domain.md", modularDomainPage("Beta", "贝塔", "beta"))
+		default:
+			t.Fatalf("unexpected prompt: %s", prompt)
+		}
+		return CommandResult{}, nil
+	})
+	openWiki := &OpenWiki{Version: "0.3.3", Timeout: time.Minute, Workspaces: &WorkspaceManager{}, Runner: runner, Modular: true, RetryDelay: time.Millisecond}
+	var messages []string
+	input := CompileInput{
+		ProjectID: "p", RunID: "r1", ProjectRoot: project, Revision: "HEAD", DataRoot: dataRoot,
+		KnowledgeRoot: "KnowledgeBase/project", ScanManifest: []string{"a.go", "b.go"},
+		Progress: func(done, total int, message string) { messages = append(messages, fmt.Sprintf("%d/%d %s", done, total, message)) },
+	}
+	if _, err := openWiki.Initialize(context.Background(), input); err == nil || !strings.Contains(err.Error(), "domain beta") || !strings.Contains(err.Error(), "upstream overloaded") {
+		t.Fatalf("expected a beta failure that keeps the command output, got %v", err)
+	}
+	failBeta = false
+	input.RunID = "r2"
+	bundle, err := openWiki.Initialize(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planCalls != 1 || domainCalls["alpha"] != 1 || domainCalls["beta"] != 1+maxTransientRetries+1 {
+		t.Fatalf("resume should reuse plan and finished domains: plan=%d calls=%v", planCalls, domainCalls)
+	}
+	for _, path := range []string{"KnowledgeBase/project/domains/alpha/index.md", "KnowledgeBase/project/domains/beta/index.md"} {
+		if _, ok := bundle.Files[path]; !ok {
+			t.Fatalf("missing %s in %v", path, bundle.Paths)
+		}
+	}
+	if len(messages) == 0 || !strings.Contains(strings.Join(messages, "\n"), "2/2") {
+		t.Fatalf("progress was not reported: %v", messages)
+	}
+}
+
+func TestParseDomainPlanFiltersUnsafeEntries(t *testing.T) {
+	plan, err := parseDomainPlan([]byte(`{"domains":[{"slug":"Good Slug"},{"slug":"domains"},{"slug":"ok","paths":["a.go","../x"]},{"slug":"ok"}]}`), []string{"a.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Domains) != 1 || plan.Domains[0].Slug != "ok" || len(plan.Domains[0].Paths) != 1 {
+		t.Fatalf("plan = %#v", plan)
+	}
+	if _, err := parseDomainPlan([]byte(`{"domains":[]}`), nil); err == nil {
+		t.Fatal("empty plan must be rejected")
+	}
+}
+
+func TestNormalizeIgnoresFrontmatterlessDirectoryIndex(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "openwiki/domains/auth/domain.md", modularDomainPage("Auth", "认证", "auth"))
+	writeFile(t, root, "openwiki/domains/auth/index.md", "# Files\n\n- [Auth](domain.md) - Auth capability.\n")
+	files, _, err := ReadAndNormalizeOpenWiki(root, "KnowledgeBase/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(files["KnowledgeBase/project/domains/auth/index.md"]), "owns its entrypoints") {
+		t.Fatalf("canonical Domain page was replaced by the generated listing:\n%s", files["KnowledgeBase/project/domains/auth/index.md"])
+	}
+	if isPlainDirectoryListing("# Files\n\nSome prose that is real knowledge.\n") {
+		t.Fatal("a page with prose must not be treated as a directory listing")
+	}
+}
+
+func TestOpenWikiModularScopesInstructionsRemovesStrayDomainsAndRetries(t *testing.T) {
+	project := initRepository(t)
+	writeFile(t, project, "a.go", "package a\n")
+	writeFile(t, project, "b.go", "package b\n")
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "initial")
+	attempts := 0
+	var instructions string
+	runner := funcCommandRunner(func(directory string, args []string) (CommandResult, error) {
+		prompt := args[len(args)-1]
+		if strings.HasPrefix(prompt, "Planning pass only") {
+			writeFile(t, directory, "openwiki/PLAN.json", `{"domains":[{"slug":"alpha","title":"Alpha","summary":"a","paths":["a.go"]}]}`)
+			return CommandResult{}, nil
+		}
+		attempts++
+		if attempts == 1 {
+			return CommandResult{Stderr: "Our servers are currently overloaded."}, errors.New("exit status 1")
+		}
+		data, err := os.ReadFile(filepath.Join(directory, "openwiki", "INSTRUCTIONS.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		instructions = string(data)
+		writeFile(t, directory, "openwiki/domains/alpha/domain.md", modularDomainPage("Alpha", "阿尔法", "alpha"))
+		writeFile(t, directory, "openwiki/domains/alpha/index.md", "# Files\n\n- [Alpha](domain.md)\n")
+		writeFile(t, directory, "openwiki/domains/everything/domain.md", modularDomainPage("Everything", "全部", "everything"))
+		return CommandResult{}, nil
+	})
+	openWiki := &OpenWiki{Version: "0.3.3", Timeout: time.Minute, Workspaces: &WorkspaceManager{}, Runner: runner, Modular: true, RetryDelay: time.Millisecond}
+	bundle, err := openWiki.Initialize(context.Background(), CompileInput{
+		ProjectID: "p", RunID: "r", ProjectRoot: project, Revision: "HEAD", DataRoot: t.TempDir(),
+		KnowledgeRoot: "KnowledgeBase/project", ScanManifest: []string{"a.go", "b.go"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("a transient overload should be retried once, attempts = %d", attempts)
+	}
+	if _, ok := bundle.Files["KnowledgeBase/project/domains/everything/index.md"]; ok {
+		t.Fatal("a Domain outside the plan must be discarded")
+	}
+	if _, ok := bundle.Files["KnowledgeBase/project/domains/alpha/index.md"]; !ok {
+		t.Fatalf("planned Domain missing: %v", bundle.Paths)
+	}
+	if !strings.Contains(instructions, "exactly ONE Domain") || strings.Contains(instructions, "First identify the project's stable core capabilities") {
+		t.Fatalf("per-domain instructions were not scoped:\n%s", instructions)
+	}
+	if strings.Contains(instructions, "- `b.go`") || !strings.Contains(instructions, "- `a.go`") {
+		t.Fatalf("manifest should list only the Domain's own files:\n%s", instructions)
+	}
+}
+
+func TestOpenWikiModularReportsCancellationDistinctly(t *testing.T) {
+	err := describeRunFailure(canceledContext(), context.Background(), time.Minute, "", CommandResult{}, errors.New("exit status 1"), nil)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") || !strings.Contains(err.Error(), "no command output") {
+		t.Fatalf("cancellation should be reported as such, got %v", err)
+	}
+}
+
+func canceledContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func TestNormalizeRewritesRepositoryLinksForPromotedDomainPage(t *testing.T) {
+	root := t.TempDir()
+	page := modularDomainPageWithBody("Auth", "认证", "auth", "# Auth\n\nSee [EntrixAuth](../../../Assets/Scripts/EntrixAuth.cs#L3), [spec](../../../Docs/requirement/a.md) and [peer](../other/domain.md).\n")
+	writeFile(t, root, "openwiki/domains/auth/domain.md", page)
+	writeFile(t, root, "openwiki/domains/other/domain.md", modularDomainPage("Other", "其他", "other"))
+	files, _, err := ReadAndNormalizeOpenWiki(root, "KnowledgeBase/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(files["KnowledgeBase/project/domains/auth/index.md"])
+	for _, want := range []string{"](../../../../Assets/Scripts/EntrixAuth.cs#L3)", "](../../../../Docs/requirement/a.md)", "](../other/index.md)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("link %q missing from promoted page:\n%s", want, got)
+		}
+	}
+}
+
+func TestOpenWikiModularGeneratesDomainsInParallelWorkspaces(t *testing.T) {
+
+	project := initRepository(t)
+	for _, name := range []string{"a.go", "b.go", "c.go"} {
+		writeFile(t, project, name, "package x\n")
+	}
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "initial")
+	var running, peak int32
+	var mu sync.Mutex
+	directories := map[string]bool{}
+	failGamma := false
+	runner := funcCommandRunner(func(directory string, args []string) (CommandResult, error) {
+		prompt := args[len(args)-1]
+		if strings.HasPrefix(prompt, "Planning pass only") {
+			writeFile(t, directory, "openwiki/PLAN.json", `{"domains":[{"slug":"alpha","title":"Alpha","summary":"a","paths":["a.go"]},{"slug":"beta","title":"Beta","summary":"b","paths":["b.go"]},{"slug":"gamma","title":"Gamma","summary":"c","paths":["c.go"]}]}`)
+			return CommandResult{}, nil
+		}
+		now := atomic.AddInt32(&running, 1)
+		for {
+			old := atomic.LoadInt32(&peak)
+			if now <= old || atomic.CompareAndSwapInt32(&peak, old, now) {
+				break
+			}
+		}
+		time.Sleep(120 * time.Millisecond)
+		atomic.AddInt32(&running, -1)
+		mu.Lock()
+		directories[directory] = true
+		mu.Unlock()
+		for _, slug := range []string{"alpha", "beta", "gamma"} {
+			if strings.Contains(prompt, "Domain slug: "+slug) {
+				if slug == "gamma" && failGamma {
+					return CommandResult{Stderr: "boom"}, errors.New("exit status 1")
+				}
+				writeFile(t, directory, "openwiki/domains/"+slug+"/domain.md", modularDomainPage(strings.ToUpper(slug[:1])+slug[1:], "中文"+slug, slug))
+			}
+		}
+		return CommandResult{}, nil
+	})
+	openWiki := &OpenWiki{Version: "0.3.3", Timeout: time.Minute, Workspaces: &WorkspaceManager{}, Runner: runner, Modular: true, RetryDelay: time.Millisecond, DomainConcurrency: 2}
+	input := CompileInput{
+		ProjectID: "p", RunID: "r1", ProjectRoot: project, Revision: "HEAD", DataRoot: t.TempDir(),
+		KnowledgeRoot: "KnowledgeBase/project", ScanManifest: []string{"a.go", "b.go", "c.go"},
+	}
+	failGamma = true
+	if _, err := openWiki.Initialize(context.Background(), input); err == nil || !strings.Contains(err.Error(), "domain gamma") {
+		t.Fatalf("expected a gamma failure, got %v", err)
+	}
+	if got := atomic.LoadInt32(&peak); got != 2 {
+		t.Fatalf("two workers should have run at once, peak concurrency = %d", got)
+	}
+	failGamma = false
+	input.RunID = "r2"
+	atomic.StoreInt32(&peak, 0)
+	bundle, err := openWiki.Initialize(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"alpha", "beta", "gamma"} {
+		if _, ok := bundle.Files["KnowledgeBase/project/domains/"+slug+"/index.md"]; !ok {
+			t.Fatalf("missing %s in %v", slug, bundle.Paths)
+		}
+	}
+	// The failed first run cached alpha and beta, so only gamma ran again.
+	if got := atomic.LoadInt32(&peak); got != 1 {
+		t.Fatalf("resumed run should only regenerate gamma, peak concurrency = %d", got)
+	}
+	if len(directories) < 2 {
+		t.Fatalf("parallel workers must use separate workspace directories, saw %v", directories)
+	}
+}
+
+func TestRemoveStrayRootEntriesKeepsOnlyDomainsAndControlFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "openwiki/quickstart.md", "---\ntype: Guide\n---\n# Quickstart\n")
+	writeFile(t, root, "openwiki/_plan.md", "scratch\n")
+	writeFile(t, root, "openwiki/guides/x.md", "x\n")
+	writeFile(t, root, "openwiki/INSTRUCTIONS.md", "control\n")
+	writeFile(t, root, "openwiki/index.md", "# Files\n")
+	writeFile(t, root, "openwiki/.last-update.json", "{}\n")
+	writeFile(t, root, "openwiki/domains/alpha/domain.md", "kept\n")
+	if err := removeStrayRootEntries(root); err != nil {
+		t.Fatal(err)
+	}
+	for _, kept := range []string{"INSTRUCTIONS.md", "index.md", ".last-update.json", "domains/alpha/domain.md"} {
+		if _, err := os.Stat(filepath.Join(root, "openwiki", filepath.FromSlash(kept))); err != nil {
+			t.Fatalf("%s should be kept: %v", kept, err)
+		}
+	}
+	for _, removed := range []string{"quickstart.md", "_plan.md", "guides"} {
+		if _, err := os.Stat(filepath.Join(root, "openwiki", removed)); err == nil {
+			t.Fatalf("%s should be removed", removed)
+		}
+	}
+}
+
+func init() { openWikiStartGap = 0 }

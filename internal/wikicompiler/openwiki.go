@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const DefaultOpenWikiVersion = "0.2.0"
+const DefaultOpenWikiVersion = "0.3.3"
 
 type CommandResult struct {
 	Stdout string
@@ -58,12 +58,18 @@ type OpenWiki struct {
 	Workspaces *WorkspaceManager
 	Version    string
 	Timeout    time.Duration
+	// Modular makes Initialize plan Domains first and generate them one by one.
+	Modular bool
+	// RetryDelay is the base back-off between transient-failure retries.
+	RetryDelay time.Duration
+	// DomainConcurrency is how many Domains are generated at once (1 = serial).
+	DomainConcurrency int
 }
 
 func NewOpenWiki() *OpenWiki {
 	return &OpenWiki{
 		Runner: ExecCommandRunner{}, Workspaces: &WorkspaceManager{},
-		Version: DefaultOpenWikiVersion, Timeout: 20 * time.Minute,
+		Version: DefaultOpenWikiVersion, Timeout: 60 * time.Minute, Modular: true, DomainConcurrency: 2,
 	}
 }
 
@@ -131,7 +137,10 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 		timeout = o.Timeout
 	}
 	if timeout <= 0 {
-		timeout = 20 * time.Minute
+		timeout = 60 * time.Minute
+	}
+	if !update && o.Modular {
+		return o.compileByDomain(ctx, input, workspace, expectedVersion, retainWorkspace)
 	}
 	runCtx, runCancel := context.WithTimeout(ctx, timeout)
 	defer runCancel()
@@ -143,7 +152,7 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 	runContextErr := runCtx.Err()
 	if runErr != nil {
 		if runContextErr == context.DeadlineExceeded {
-			return GeneratedBundle{}, fmt.Errorf("OpenWiki timed out after %s", timeout)
+			return GeneratedBundle{}, fmt.Errorf("OpenWiki timed out after %s: %s", timeout, commandFailureOutput(result, input.Environment))
 		}
 		return GeneratedBundle{}, fmt.Errorf("OpenWiki failed: %w: %s", runErr, commandFailureOutput(result, input.Environment))
 	}
@@ -166,7 +175,7 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 		)
 		if repairErr != nil {
 			if runCtx.Err() == context.DeadlineExceeded {
-				return GeneratedBundle{}, fmt.Errorf("OpenWiki timed out after %s while repairing Domain output", timeout)
+				return GeneratedBundle{}, fmt.Errorf("OpenWiki timed out after %s while repairing Domain output: %s", timeout, commandFailureOutput(repairResult, input.Environment))
 			}
 			return GeneratedBundle{}, fmt.Errorf("OpenWiki Domain repair failed: %w: %s", repairErr, commandFailureOutput(repairResult, input.Environment))
 		}
@@ -272,13 +281,20 @@ type limitedBuffer struct {
 
 func (b *limitedBuffer) Write(data []byte) (int, error) {
 	original := len(data)
-	if b.buffer.Len() < b.limit {
-		remaining := b.limit - b.buffer.Len()
-		if len(data) > remaining {
-			data = data[:remaining]
-		}
-		_, _ = b.buffer.Write(data)
+	if b.limit <= 0 {
+		return original, nil
 	}
+	if len(data) >= b.limit {
+		b.buffer.Reset()
+		_, _ = b.buffer.Write(data[len(data)-b.limit:])
+		return original, nil
+	}
+	if overflow := b.buffer.Len() + len(data) - b.limit; overflow > 0 {
+		remaining := append([]byte(nil), b.buffer.Bytes()[overflow:]...)
+		b.buffer.Reset()
+		_, _ = b.buffer.Write(remaining)
+	}
+	_, _ = b.buffer.Write(data)
 	return original, nil
 }
 

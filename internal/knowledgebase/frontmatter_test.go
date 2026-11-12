@@ -1,6 +1,9 @@
 package knowledgebase
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseFrontmatterWithTags(t *testing.T) {
 	input := "---\ntype: Domain\ntitle: Go Actor System\ndescription: Actor rules.\nresource: KnowledgeBase/domains/actor\ntags: [go, actor, server]\ndepends_on: [KnowledgeBase/project/routing.md]\nsee_also: [./routing.md]\nstatus: stable\nowner: gameplay-team\ntimestamp: 2026-07-07T00:00:00+08:00\n---\n\n# Body\nText"
@@ -52,5 +55,42 @@ func TestParseFrontmatterRoutingAliasesAndKeywords(t *testing.T) {
 	}
 	if len(fm.Routing.Keywords.ZH) != 2 || fm.Routing.Keywords.EN[0] != "blackboard" {
 		t.Fatalf("unexpected keywords: %#v", fm.Routing.Keywords)
+	}
+}
+
+func TestParseFrontmatterReadsBlockListRoutingMetadata(t *testing.T) {
+	content := "---\ntype: Domain\ntitle: Account\nrouting:\n  aliases:\n    zh:\n      - 账号认证\n      - \"登录渠道切换\"\n    en:\n      - account authentication\n  keywords:\n    zh: [账号]\n    en:\n      - token\n      - server list\ntags: [a]\n---\n# Account\n"
+	fm, _, ok := ParseFrontmatter(content)
+	if !ok {
+		t.Fatal("frontmatter not parsed")
+	}
+	if got := strings.Join(fm.Routing.Aliases.ZH, "|"); got != "账号认证|登录渠道切换" {
+		t.Fatalf("zh aliases = %q", got)
+	}
+	if got := strings.Join(fm.Routing.Aliases.EN, "|"); got != "account authentication" {
+		t.Fatalf("en aliases = %q", got)
+	}
+	if got := strings.Join(fm.Routing.Keywords.EN, "|"); got != "token|server list" {
+		t.Fatalf("en keywords = %q", got)
+	}
+	if got := strings.Join(fm.Routing.Keywords.ZH, "|"); got != "账号" {
+		t.Fatalf("zh keywords = %q", got)
+	}
+}
+
+func TestParseFrontmatterReadsBlockListTopLevelFields(t *testing.T) {
+	content := "---\ntype: Domain\ntitle: Auth\ntags:\n  - auth\n  - account\nsourcePaths:\n  - Assets/a.cs\n  - Assets/b.cs\nopenwiki:\n  source_paths:\n    - Assets/a.cs\n  symbols: [X]\nsee_also: [../other/index.md]\n---\n# Auth\n"
+	fm, _, ok := ParseFrontmatter(content)
+	if !ok {
+		t.Fatal("frontmatter not parsed")
+	}
+	if strings.Join(fm.Tags, ",") != "auth,account" {
+		t.Fatalf("tags = %v", fm.Tags)
+	}
+	if strings.Join(fm.SourcePaths, ",") != "Assets/a.cs,Assets/b.cs" {
+		t.Fatalf("nested openwiki.source_paths must not replace the top-level list: %v", fm.SourcePaths)
+	}
+	if len(fm.SeeAlso) != 1 {
+		t.Fatalf("inline list after a block list was lost: %v", fm.SeeAlso)
 	}
 }

@@ -25,6 +25,13 @@ type CompileInput struct {
 	ExternalSources        []ExternalSource
 	Environment            map[string]string
 	Timeout                time.Duration
+	// ModuleTimeout bounds each per-Domain OpenWiki invocation in modular runs.
+	ModuleTimeout time.Duration
+	// Progress reports modular run progress; total is 0 during planning.
+	Progress func(done, total int, message string)
+
+	// singleDomain narrows the contract to one planned Domain in modular runs.
+	singleDomain *plannedDomain
 }
 
 type ExternalSource struct {

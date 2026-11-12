@@ -22,18 +22,26 @@ const (
 	ProfileVersion                = 1
 	ProfileRelativePath           = "KnowledgeBase/Setting.yaml"
 	DefaultKnowledgeRoot          = "KnowledgeBase/project"
-	TestedOpenWikiVersion         = "0.2.0"
+	TestedOpenWikiVersion         = "0.3.3"
 	TestedKnowledgeGraphProvider  = "gbrain"
 	TestedGBrainVersion           = gbrain.TestedVersion
 	DefaultMaxFilesPerUpdate      = 200
-	DefaultOpenWikiTimeoutMinutes = 20
+	DefaultOpenWikiTimeoutMinutes = 60
 )
 
 var ErrProfileNotFound = errors.New("knowledge sync profile not found")
 
-// DefaultScanExtensions is the generic Nexus Knowledge scan scope: git-managed
-// source code files. Projects can widen it through scan.extensions.
+// DefaultScanExtensions is the legacy direct-scan scope: git-managed source
+// code files. Projects can widen it through scan.extensions.
 var DefaultScanExtensions = []string{"cs", "go"}
+
+// DefaultPolicyDiscoveryExtensions is used only while proposing a new scan
+// policy. The reviewed profile still decides which of these candidates are
+// included in normal OpenWiki runs.
+var DefaultPolicyDiscoveryExtensions = []string{
+	"cs", "go", "md", "mdx", "rst", "adoc", "json", "asmdef",
+	"csproj", "sln", "mod", "toml", "xml", "gradle",
+}
 
 type Profile struct {
 	Version        int                    `json:"version" yaml:"version"`

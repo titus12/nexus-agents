@@ -138,6 +138,9 @@ func (s *Service) recordRunStage(run *SyncRun, stage SyncStage, progress int) {
 	if progress > 100 {
 		progress = 100
 	}
+	if run.Stage != stage {
+		run.StageMessage = ""
+	}
 	run.Stage = stage
 	run.Progress = progress
 	run.UpdatedAt = time.Now().Format(time.RFC3339)
@@ -554,6 +557,14 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 		AdditionalInstructions: profile.Instructions.Additional, ScanManifest: manifest,
 		ExternalSources: compilerExternal,
 		Timeout:         time.Duration(profile.OpenWiki.TimeoutMinutes) * time.Minute,
+		Progress: func(done, total int, message string) {
+			progress := 65
+			if total > 0 {
+				progress += done * 19 / total
+			}
+			run.StageMessage = message
+			s.recordRunStage(&run, StageCompilingOpenWiki, progress)
+		},
 	}
 	if update {
 		if request.Scheduled {

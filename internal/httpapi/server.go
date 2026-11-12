@@ -72,17 +72,37 @@ type templateInitializationPlan struct {
 	ExpiresAt time.Time
 }
 
+type projectTemplateSyncPlan struct {
+	Plan      catalog.ProjectTemplateSyncPlan
+	ExpiresAt time.Time
+}
+
+type projectTemplateSyncApplyInput struct {
+	PlanID string `json:"planId"`
+}
+
+type projectTemplateReverseSyncPlan struct {
+	Plan      catalog.ProjectTemplateReverseSyncPlan
+	ExpiresAt time.Time
+}
+
+type projectTemplateReverseSyncApplyInput struct {
+	PlanID string `json:"planId"`
+}
+
 type Server struct {
-	store                *catalog.Store
-	infrastructure       *catalog.InfrastructureService
-	codexRouter          *codexrouter.Service
-	localDirectoryPicker LocalDirectoryPicker
-	knowledgeSync        *knowledgesync.Service
-	mux                  *http.ServeMux
-	webFS                fs.FS
-	webFileServer        http.Handler
-	templatePlansMu      sync.Mutex
-	templatePlans        map[string]templateInitializationPlan
+	store                           *catalog.Store
+	infrastructure                  *catalog.InfrastructureService
+	codexRouter                     *codexrouter.Service
+	localDirectoryPicker            LocalDirectoryPicker
+	knowledgeSync                   *knowledgesync.Service
+	mux                             *http.ServeMux
+	webFS                           fs.FS
+	webFileServer                   http.Handler
+	templatePlansMu                 sync.Mutex
+	templatePlans                   map[string]templateInitializationPlan
+	projectTemplateSyncPlans        map[string]projectTemplateSyncPlan
+	projectTemplateReverseSyncPlans map[string]projectTemplateReverseSyncPlan
 }
 
 func NewServer() http.Handler {
@@ -145,15 +165,17 @@ func newServerWithKnowledgeSyncOptions(store *catalog.Store, infrastructure *cat
 	}
 	webFS := webui.Dist()
 	server := &Server{
-		store:                store,
-		infrastructure:       infrastructure,
-		codexRouter:          router,
-		localDirectoryPicker: picker,
-		knowledgeSync:        knowledgeSync,
-		mux:                  http.NewServeMux(),
-		webFS:                webFS,
-		webFileServer:        http.FileServer(http.FS(webFS)),
-		templatePlans:        map[string]templateInitializationPlan{},
+		store:                           store,
+		infrastructure:                  infrastructure,
+		codexRouter:                     router,
+		localDirectoryPicker:            picker,
+		knowledgeSync:                   knowledgeSync,
+		mux:                             http.NewServeMux(),
+		webFS:                           webFS,
+		webFileServer:                   http.FileServer(http.FS(webFS)),
+		templatePlans:                   map[string]templateInitializationPlan{},
+		projectTemplateSyncPlans:        map[string]projectTemplateSyncPlan{},
+		projectTemplateReverseSyncPlans: map[string]projectTemplateReverseSyncPlan{},
 	}
 	server.routes()
 	return server
@@ -639,6 +661,137 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(parts) == 3 && parts[1] == "template-sync" && parts[2] == "preview" {
+		if !allowMethods(w, r, http.MethodGet) {
+			return
+		}
+		plan, ok, err := s.store.PreviewProjectTemplateSync(projectID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		planID, err := newTemplateInitializationPlanID()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		plan.PlanID = planID
+		s.templatePlansMu.Lock()
+		s.cleanupProjectTemplateSyncPlansLocked(time.Now())
+		s.projectTemplateSyncPlans[planID] = projectTemplateSyncPlan{
+			Plan:      plan,
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+		}
+		s.templatePlansMu.Unlock()
+		writeJSON(w, http.StatusOK, plan.ProjectTemplateSyncPreview)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "template-sync" && parts[2] == "apply" {
+		if !allowMethods(w, r, http.MethodPost) {
+			return
+		}
+		var input projectTemplateSyncApplyInput
+		if !decodeRequest(w, r, &input) {
+			return
+		}
+		planID := strings.TrimSpace(input.PlanID)
+		if planID == "" {
+			http.Error(w, "template sync plan id is empty", http.StatusBadRequest)
+			return
+		}
+		s.templatePlansMu.Lock()
+		s.cleanupProjectTemplateSyncPlansLocked(time.Now())
+		stored, ok := s.projectTemplateSyncPlans[planID]
+		if ok && stored.Plan.ProjectID == projectID {
+			delete(s.projectTemplateSyncPlans, planID)
+		}
+		s.templatePlansMu.Unlock()
+		if !ok || stored.Plan.ProjectID != projectID {
+			http.Error(w, "template sync plan is missing, expired, or belongs to another project", http.StatusBadRequest)
+			return
+		}
+		result, ok, err := s.store.ApplyProjectTemplateSync(stored.Plan)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "template-sync" && parts[2] == "reverse-preview" {
+		if !allowMethods(w, r, http.MethodGet) {
+			return
+		}
+		plan, ok, err := s.store.PreviewProjectTemplateReverseSync(projectID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		planID, err := newProjectTemplateReverseSyncPlanID()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		plan.PlanID = planID
+		s.templatePlansMu.Lock()
+		s.cleanupProjectTemplateReverseSyncPlansLocked(time.Now())
+		s.projectTemplateReverseSyncPlans[planID] = projectTemplateReverseSyncPlan{
+			Plan:      plan,
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+		}
+		s.templatePlansMu.Unlock()
+		writeJSON(w, http.StatusOK, plan.ProjectTemplateReverseSyncPreview)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "template-sync" && parts[2] == "reverse-apply" {
+		if !allowMethods(w, r, http.MethodPost) {
+			return
+		}
+		var input projectTemplateReverseSyncApplyInput
+		if !decodeRequest(w, r, &input) {
+			return
+		}
+		planID := strings.TrimSpace(input.PlanID)
+		if planID == "" {
+			http.Error(w, "reverse template sync plan id is empty", http.StatusBadRequest)
+			return
+		}
+		s.templatePlansMu.Lock()
+		s.cleanupProjectTemplateReverseSyncPlansLocked(time.Now())
+		stored, ok := s.projectTemplateReverseSyncPlans[planID]
+		if ok && stored.Plan.ProjectID == projectID {
+			delete(s.projectTemplateReverseSyncPlans, planID)
+		}
+		s.templatePlansMu.Unlock()
+		if !ok || stored.Plan.ProjectID != projectID {
+			http.Error(w, "reverse template sync plan is missing, expired, or belongs to another project", http.StatusBadRequest)
+			return
+		}
+		result, ok, err := s.store.ApplyProjectTemplateReverseSync(stored.Plan)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+
 	if len(parts) == 2 && parts[1] == "template-sync" {
 		if !allowMethods(w, r, http.MethodPost) {
 			return
@@ -827,15 +980,18 @@ func (s *Server) handleProjectKnowledgePath(w http.ResponseWriter, r *http.Reque
 		}
 		var result knowledgesync.SyncResult
 		var err error
+		// OpenWiki runs take tens of minutes. Detach them from the HTTP request
+		// so a page refresh or dropped connection cannot kill the subprocess.
+		runCtx := context.WithoutCancel(r.Context())
 		switch strings.ToLower(strings.TrimSpace(input.Mode)) {
 		case "adopt":
-			result, err = s.knowledgeSync.AdoptExisting(r.Context(), request.ProjectRequest)
+			result, err = s.knowledgeSync.AdoptExisting(runCtx, request.ProjectRequest)
 		case "domain-migrate", "migrate-domains":
-			result, err = s.knowledgeSync.MigrateDomainsPreview(r.Context(), request.ProjectRequest)
+			result, err = s.knowledgeSync.MigrateDomainsPreview(runCtx, request.ProjectRequest)
 		case "enrich", "check-and-enrich":
-			result, err = s.knowledgeSync.CheckAndEnrich(r.Context(), request)
+			result, err = s.knowledgeSync.CheckAndEnrich(runCtx, request)
 		default:
-			result, err = s.knowledgeSync.InitializePreview(r.Context(), request)
+			result, err = s.knowledgeSync.InitializePreview(runCtx, request)
 		}
 		if err != nil {
 			writeKnowledgeSyncError(w, err)
@@ -1514,6 +1670,30 @@ func (s *Server) cleanupTemplateInitializationPlansLocked(now time.Time) {
 			delete(s.templatePlans, id)
 		}
 	}
+}
+
+func (s *Server) cleanupProjectTemplateSyncPlansLocked(now time.Time) {
+	for id, plan := range s.projectTemplateSyncPlans {
+		if !plan.ExpiresAt.After(now) {
+			delete(s.projectTemplateSyncPlans, id)
+		}
+	}
+}
+
+func (s *Server) cleanupProjectTemplateReverseSyncPlansLocked(now time.Time) {
+	for id, plan := range s.projectTemplateReverseSyncPlans {
+		if !plan.ExpiresAt.After(now) {
+			delete(s.projectTemplateReverseSyncPlans, id)
+		}
+	}
+}
+
+func newProjectTemplateReverseSyncPlanID() (string, error) {
+	data := make([]byte, 16)
+	if _, err := rand.Read(data); err != nil {
+		return "", fmt.Errorf("generate reverse template sync plan id: %w", err)
+	}
+	return "template-reverse-" + hex.EncodeToString(data), nil
 }
 
 func newTemplateInitializationPlanID() (string, error) {

@@ -12,7 +12,7 @@ func TestOpenWikiInfrastructureIsPinned(t *testing.T) {
 		Runner: InfrastructureCommandRunnerFunc(func(name string, args ...string) (string, error) {
 			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
 			if name == "openwiki" && len(args) == 1 && args[0] == "--help" {
-				return "openwiki v0.2.0", nil
+				return "openwiki v0.3.3", nil
 			}
 			if name == "npm" {
 				return "installed", nil
@@ -24,7 +24,7 @@ func TestOpenWikiInfrastructureIsPinned(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("check = %#v, %v, %v", item, ok, err)
 	}
-	if item.Status != "ready" || item.Version != "0.2.0" {
+	if item.Status != "ready" || item.Version != "0.3.3" {
 		t.Fatalf("item = %#v", item)
 	}
 	if _, _, err := service.Install("openwiki"); err != nil {
@@ -32,7 +32,7 @@ func TestOpenWikiInfrastructureIsPinned(t *testing.T) {
 	}
 	foundPinnedInstall := false
 	for _, call := range calls {
-		if call == "npm install --global openwiki@0.2.0" {
+		if call == "npm install --global openwiki@0.3.3" {
 			foundPinnedInstall = true
 		}
 	}

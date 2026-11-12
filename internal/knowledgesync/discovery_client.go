@@ -45,7 +45,9 @@ func (c *HTTPDiscoveryClient) ProposeScanPolicy(ctx context.Context, inventory R
 		`{"revision":"...","rules":[{"pattern":"...","action":"include|exclude","category":"...","priority":"...","reason":"...","confidence":0.0}],"requiredTopics":["..."],"uncertain":[{"path":"...","reason":"...","confidence":0.0}],"warnings":["..."]}`,
 		"Use only project-relative slash-normalized patterns. Never include secrets, dependencies, build output, binaries, or generated artifacts.",
 		"Pattern semantics: `*` does not cross `/`; `*.go` matches only root-level Go files. Use `**/*.go` for recursive extension matching, `directory/**` for a directory tree, and an exact file path for a root file.",
-		"Prefer Git-tracked source, API/schema contracts, manifests, repository docs, tests that explain behavior, and existing approved knowledge.",
+		"Prefer first-party Git-tracked source, project-authored docs, recognized manifests, API/schema contracts, and tests that explain behavior.",
+		"Do not use a top-level catch-all such as `Assets/**` when it spans multiple modules or ownership boundaries. Prefer the narrowest module roots supported by manifests and directory statistics.",
+		"Exclude third-party implementation, generated code, lockfiles, Unity `.meta` files, binaries, and resource-only trees. Include tests from the repository owner, but keep docs and recognized manifests at high priority.",
 		"Repository inventory:",
 		string(inventoryJSON),
 	}, "\n\n")

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -40,21 +41,21 @@ func (i *SectionSearchIndex) Close() error {
 }
 
 func (i *SectionSearchIndex) init(sections []KnowledgeSection) error {
-	if _, err := i.db.Exec(`CREATE VIRTUAL TABLE kb_sections USING fts5(section_id UNINDEXED, path, title, heading, tags, body)`); err != nil {
+	if _, err := i.db.Exec(`CREATE VIRTUAL TABLE kb_sections USING fts5(section_id UNINDEXED, path, title, heading, tags, body, meta)`); err != nil {
 		return fmt.Errorf("create fts5 table: %w", err)
 	}
 	tx, err := i.db.Begin()
 	if err != nil {
 		return err
 	}
-	stmt, err := tx.Prepare(`INSERT INTO kb_sections(section_id, path, title, heading, tags, body) VALUES (?, ?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO kb_sections(section_id, path, title, heading, tags, body, meta) VALUES (?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
 	defer stmt.Close()
 	for _, section := range sections {
-		if _, err := stmt.Exec(section.ID, section.Path, section.Title, section.Heading, stringsJoin(section.Tags, " "), section.Body); err != nil {
+		if _, err := stmt.Exec(section.ID, section.Path, indexText(section.Title), indexText(section.Heading), indexText(stringsJoin(section.Tags, " ")), indexText(section.Body), indexText(sectionMetaText(section))); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -73,8 +74,7 @@ func (i *SectionSearchIndex) Search(query string, limit int) ([]SectionSearchHit
 	rows, err := i.db.Query(`
 		SELECT section_id,
 		       path,
-		       bm25(kb_sections) AS rank,
-		       snippet(kb_sections, 5, '<mark>', '</mark>', '...', 48) AS snippet
+		       bm25(kb_sections, 0, 1, 2, 2, 2, 1, 3) AS rank
 		FROM kb_sections
 		WHERE kb_sections MATCH ?
 		ORDER BY rank
@@ -87,7 +87,7 @@ func (i *SectionSearchIndex) Search(query string, limit int) ([]SectionSearchHit
 	var hits []SectionSearchHit
 	for rows.Next() {
 		var hit SectionSearchHit
-		if err := rows.Scan(&hit.SectionID, &hit.Path, &hit.Rank, &hit.Snippet); err != nil {
+		if err := rows.Scan(&hit.SectionID, &hit.Path, &hit.Rank); err != nil {
 			return nil, err
 		}
 		hits = append(hits, hit)
@@ -97,6 +97,25 @@ func (i *SectionSearchIndex) Search(query string, limit int) ([]SectionSearchHit
 	}
 	sort.SliceStable(hits, func(a, b int) bool { return hits[a].Rank < hits[b].Rank })
 	return hits, nil
+}
+
+// sectionMetaText gathers the routing metadata that names what a page is about
+// (aliases, keywords, symbols) so a query can hit it even when the body says it
+// differently. Every section of a document carries it.
+func sectionMetaText(section KnowledgeSection) string {
+	routing := section.Frontmatter.Routing
+	var parts []string
+	parts = append(parts, routing.Aliases.Values...)
+	parts = append(parts, routing.Aliases.ZH...)
+	parts = append(parts, routing.Aliases.EN...)
+	for _, pair := range routing.Aliases.Pairs {
+		parts = append(parts, pair.ZH, pair.EN)
+	}
+	parts = append(parts, routing.Keywords.Values...)
+	parts = append(parts, routing.Keywords.ZH...)
+	parts = append(parts, routing.Keywords.EN...)
+	parts = append(parts, section.Frontmatter.Symbols...)
+	return strings.Join(parts, " ")
 }
 
 func stringsJoin(values []string, sep string) string {

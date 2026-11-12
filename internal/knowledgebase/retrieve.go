@@ -22,8 +22,25 @@ const (
 
 var knowledgePathPattern = regexp.MustCompile(`(?:KnowledgeBase/[^\s\])'"` + "`" + `]+|(?:\./|\.\./)[^\s\])'"` + "`" + `]+\.md)`)
 
+// Retrieve answers a query from the project's KnowledgeBase. Local retrieval
+// takes tens of milliseconds while the LLM query rewrite takes seconds, so the
+// rewrite only runs when the local pass could not settle on a Domain.
 func Retrieve(projectRoot string, query string, options RetrieveOptions) (RetrievalResult, error) {
 	options = normalizeRetrieveOptions(options)
+	if containsCJK(query) && queryRewriteEnabled(options.QueryRewrite) {
+		local := options
+		off := false
+		local.QueryRewrite.Enabled = &off
+		result, err := retrieve(projectRoot, query, local)
+		if err != nil || (result.MatchedDomain != "" && len(result.Required) > 0) {
+			result.QueryRewrite = QueryRewriteResult{OriginalQuery: strings.TrimSpace(query), Error: "skipped: confident local match"}
+			return result, err
+		}
+	}
+	return retrieve(projectRoot, query, options)
+}
+
+func retrieve(projectRoot string, query string, options RetrieveOptions) (RetrievalResult, error) {
 	query = strings.TrimSpace(query)
 	bundle, err := ScanBundle(projectRoot)
 	if err != nil {
@@ -54,9 +71,8 @@ func Retrieve(projectRoot string, query string, options RetrieveOptions) (Retrie
 	if queryRewrite.Used {
 		terms = mergeQueryTerms(terms, termsFromQueryRewrite(queryRewrite))
 	}
+	units := queryUnits(query, terms)
 	aliasIndex := buildRoutingAliasIndex(bundle)
-	matchedDomain, matchedAlias := inferMatchedDomain(terms, sections, aliasIndex)
-	routingDocs, routingTargets, missing := parseRoutingKnowledge(bundle, matchedDomain)
 
 	index, err := NewSectionSearchIndex(sections)
 	if err != nil {
@@ -67,6 +83,8 @@ func Retrieve(projectRoot string, query string, options RetrieveOptions) (Retrie
 	if err != nil {
 		return RetrievalResult{}, err
 	}
+	matchedDomain, matchedAlias := inferMatchedDomain(terms, units, sections, aliasIndex, buildDomainProfiles(bundle), domainTextEvidence(hits, sections))
+	routingDocs, routingTargets, missing := parseRoutingKnowledge(bundle, matchedDomain)
 
 	items := map[string]KnowledgeContextItem{}
 	addSection := func(section KnowledgeSection, score float64, required bool, reasons ...string) {
@@ -79,7 +97,7 @@ func Retrieve(projectRoot string, query string, options RetrieveOptions) (Retrie
 		item.Required = item.Required || required
 		item.Reasons = mergeStrings(item.Reasons, reasons...)
 		if item.Snippet == "" {
-			item.Snippet = compressSnippet(section.Body, terms, maxSectionTokens)
+			item.Snippet = compressSnippet(section.Body, units, maxSectionTokens)
 			item.Tokens = estimateTokens(item.Snippet)
 		}
 		items[key] = item
@@ -101,6 +119,14 @@ func Retrieve(projectRoot string, query string, options RetrieveOptions) (Retrie
 			addSection(section, 60, true, "referenced by "+strings.Join(sources, ", "))
 		}
 	}
+	// bm25 ranks are negative and unbounded; scale them against the best hit so
+	// the routing boosts below are comparable to the text score.
+	bestRank := 0.0
+	for _, hit := range hits {
+		if hit.Rank < bestRank {
+			bestRank = hit.Rank
+		}
+	}
 	for _, hit := range hits {
 		section, ok := sectionByID[hit.SectionID]
 		if !ok {
@@ -109,17 +135,20 @@ func Retrieve(projectRoot string, query string, options RetrieveOptions) (Retrie
 		if !sectionAllowedForDomain(section, matchedDomain) {
 			continue
 		}
-		score := 30.0 + (-hit.Rank * 1000)
+		score := 30.0
+		if bestRank < 0 {
+			score += 60 * (hit.Rank / bestRank)
+		}
 		item := contextItemFromSection(section)
 		item.Score = score
-		item.Snippet = hit.Snippet
-		item.Tokens = estimateTokens(stripHTMLTags(hit.Snippet))
+		item.Snippet = compressSnippet(section.Body, units, maxSectionTokens)
+		item.Tokens = estimateTokens(item.Snippet)
 		item.Reasons = append(item.Reasons, "fts5 bm25 match")
 		items[hit.SectionID] = mergeContextItem(items[hit.SectionID], item)
 	}
 	for id, item := range items {
 		section := sectionByID[id]
-		boost, reasons := okfBoost(section, terms, matchedDomain)
+		boost, reasons := okfBoost(section, units, matchedDomain)
 		item.Score += boost
 		item.Reasons = mergeStrings(item.Reasons, reasons...)
 		if item.Score >= 70 {
@@ -553,28 +582,177 @@ func buildRoutingAliasIndex(bundle Bundle) map[string]routingAliasEntry {
 	return index
 }
 
-func inferMatchedDomain(terms []string, sections []KnowledgeSection, aliasIndex map[string]routingAliasEntry) (string, MatchedAlias) {
+// domainTextEvidence turns the strongest full-text hits into a per-Domain score
+// so a query that only matches body text (no alias or heading) still leans
+// toward the Domain whose prose answers it.
+func domainTextEvidence(hits []SectionSearchHit, sections []KnowledgeSection) map[string]int {
+	domainBySection := map[string]string{}
+	for _, section := range sections {
+		domainBySection[section.ID] = section.Domain
+	}
+	bestRank := 0.0
+	for _, hit := range hits {
+		if hit.Rank < bestRank {
+			bestRank = hit.Rank
+		}
+	}
+	evidence := map[string]float64{}
+	counted := map[string]int{}
+	for _, hit := range hits {
+		domain := domainBySection[hit.SectionID]
+		if domain == "" || bestRank >= 0 || counted[domain] >= 3 {
+			continue
+		}
+		counted[domain]++
+		evidence[domain] += 5 * hit.Rank / bestRank
+	}
+	out := map[string]int{}
+	for domain, value := range evidence {
+		out[domain] = int(value + 0.5)
+	}
+	return out
+}
+
+// domainProfile is the routing metadata a Domain page declares about itself.
+type domainProfile struct {
+	aliases []string // lowercased alias phrases
+	names   []string // compacted keywords and symbols
+}
+
+func buildDomainProfiles(bundle Bundle) map[string]*domainProfile {
+	profiles := map[string]*domainProfile{}
+	for _, doc := range bundle.Documents {
+		if !isDomainOverviewDocument(doc.Path) && !isDomainRoutingDocument(doc.Path) {
+			continue
+		}
+		domain := inferDomainFromPath(doc.Path)
+		if domain == "" {
+			continue
+		}
+		profile := profiles[domain]
+		if profile == nil {
+			profile = &domainProfile{}
+			profiles[domain] = profile
+		}
+		routing := doc.Frontmatter.Routing
+		for _, group := range [][]string{routing.Aliases.Values, routing.Aliases.ZH, routing.Aliases.EN} {
+			for _, alias := range group {
+				profile.aliases = append(profile.aliases, strings.ToLower(alias))
+			}
+		}
+		for _, pair := range routing.Aliases.Pairs {
+			profile.aliases = append(profile.aliases, strings.ToLower(pair.ZH), strings.ToLower(pair.EN))
+		}
+		for _, group := range [][]string{routing.Keywords.Values, routing.Keywords.ZH, routing.Keywords.EN, doc.Frontmatter.Symbols} {
+			for _, name := range group {
+				profile.names = append(profile.names, name)
+				for _, part := range strings.Split(name, ".") {
+					profile.names = append(profile.names, part)
+				}
+			}
+		}
+	}
+	return profiles
+}
+
+func unitWorthMatching(unit string) bool {
+	runes := []rune(unit)
+	if len(runes) == 0 {
+		return false
+	}
+	if isCJKRune(runes[0]) {
+		return len(runes) >= 2
+	}
+	return len(runes) >= 4
+}
+
+// inferMatchedDomain picks the Domain a query is about. A routing alias that
+// the query contains wins outright; otherwise Domains are scored on how many
+// query units hit their aliases, keywords, symbols, and headings, and a Domain
+// is returned only when it clearly beats the runner-up. An ambiguous query
+// returns no Domain so retrieval stays unfiltered instead of committing to a
+// wrong one.
+func inferMatchedDomain(terms []string, units []string, sections []KnowledgeSection, aliasIndex map[string]routingAliasEntry, profiles map[string]*domainProfile, textEvidence map[string]int) (string, MatchedAlias) {
 	if domain, matched := inferDomainFromRoutingAliases(terms, aliasIndex); domain != "" {
 		return domain, matched
 	}
 	scores := map[string]int{}
+	textByDomain := map[string]string{}
 	for _, section := range sections {
-		if section.Domain == "" {
-			continue
-		}
-		text := section.Path + " " + strings.Join(section.Tags, " ") + " " + section.Title + " " + section.Heading
-		scores[section.Domain] += termHitCount(text, terms)
-		if containsString(terms, section.Domain) {
-			scores[section.Domain] += 3
+		if section.Domain != "" {
+			textByDomain[section.Domain] += " " + section.Path + " " + strings.Join(section.Tags, " ") + " " + section.Title + " " + section.Heading
 		}
 	}
-	best := ""
-	bestScore := 0
-	for domain, score := range scores {
-		if score > bestScore {
-			best = domain
-			bestScore = score
+	matchedUnits := map[string]map[string]bool{}
+	// A unit that points at one Domain is strong evidence; a unit that points at
+	// several (a generic word such as "query") says little, so each hit is
+	// weighted by how few Domains share it.
+	for _, unit := range units {
+		if !unitWorthMatching(unit) {
+			continue
 		}
+		compact := compactIdentifier(unit)
+		matches := map[string]int{}
+		for domain, profile := range profiles {
+			for _, alias := range profile.aliases {
+				if alias != "" && strings.Contains(alias, unit) {
+					matches[domain] = max(matches[domain], 5)
+					break
+				}
+			}
+			if compact != "" {
+				for _, name := range profile.names {
+					if compactIdentifier(name) == compact {
+						matches[domain] = max(matches[domain], 8)
+						break
+					}
+				}
+			}
+		}
+		for domain, text := range textByDomain {
+			if strings.Contains(strings.ToLower(text), unit) {
+				matches[domain] = max(matches[domain], 2)
+			}
+		}
+		for domain, weight := range matches {
+			scores[domain] += (weight*2 + len(matches) - 1) / len(matches)
+			if matchedUnits[domain] == nil {
+				matchedUnits[domain] = map[string]bool{}
+			}
+			matchedUnits[domain][unit] = true
+		}
+	}
+	for domain := range textByDomain {
+		// Naming the Domain outright (a term equal to its slug) is the strongest signal.
+		if containsString(terms, domain) {
+			scores[domain] += 8
+			if matchedUnits[domain] == nil {
+				matchedUnits[domain] = map[string]bool{}
+			}
+			matchedUnits[domain][domain] = true
+			matchedUnits[domain]["slug:"+domain] = true
+		}
+	}
+	for domain, evidence := range textEvidence {
+		scores[domain] += evidence
+	}
+	best, bestScore, secondScore := "", 0, 0
+	for domain, score := range scores {
+		switch {
+		case score > bestScore || (score == bestScore && domain < best):
+			secondScore = bestScore
+			best, bestScore = domain, score
+		case score > secondScore:
+			secondScore = score
+		}
+	}
+	if best == "" || bestScore < 4 || bestScore-secondScore < max(3, bestScore/4) {
+		return "", MatchedAlias{}
+	}
+	// One generic fragment (a single shared bigram) is not enough to commit to
+	// a Domain and filter the others out.
+	if len(units) >= 3 && len(matchedUnits[best]) < 2 {
+		return "", MatchedAlias{}
 	}
 	return best, MatchedAlias{Domain: best}
 }
@@ -604,10 +782,15 @@ func inferDomainFromRoutingAliases(terms []string, aliasIndex map[string]routing
 			}
 		}
 	}
-	for alias, entry := range aliasIndex {
-		if alias != "" && strings.Contains(joined, alias) {
-			return entry.Domain, MatchedAlias{Alias: entry.Alias, PairedAlias: entry.PairedAlias, Domain: entry.Domain, Source: entry.Source}
+	longest := ""
+	for alias := range aliasIndex {
+		if alias != "" && strings.Contains(joined, alias) && (len(alias) > len(longest) || (len(alias) == len(longest) && alias < longest)) {
+			longest = alias
 		}
+	}
+	if longest != "" {
+		entry := aliasIndex[longest]
+		return entry.Domain, MatchedAlias{Alias: entry.Alias, PairedAlias: entry.PairedAlias, Domain: entry.Domain, Source: entry.Source}
 	}
 	return "", MatchedAlias{}
 }
@@ -623,14 +806,15 @@ func sectionAllowedForDomain(section KnowledgeSection, matchedDomain string) boo
 }
 
 func buildFTSQuery(query string) string {
-	terms := expandQueryTerms(query)
+	seen := map[string]bool{}
 	var parts []string
-	for _, term := range terms {
-		term = strings.Trim(term, `"'`)
-		if term == "" {
-			continue
+	for _, term := range expandQueryTerms(query) {
+		for _, operand := range ftsOperands(strings.Trim(term, `"'`)) {
+			if !seen[operand] {
+				seen[operand] = true
+				parts = append(parts, operand)
+			}
 		}
-		parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
 	}
 	return strings.Join(parts, " OR ")
 }

@@ -357,9 +357,9 @@ func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) Infrast
 		item.ExecutablePath = path
 	}
 	item.Version = parseVersion(output)
-	if item.ID == "openwiki" && item.Version != "0.2.0" {
+	if item.ID == "openwiki" && item.Version != "0.3.3" {
 		item.Status = "unhealthy"
-		item.Output = strings.TrimSpace(output + "\nNexus requires the tested OpenWiki version 0.2.0.")
+		item.Output = strings.TrimSpace(output + "\nNexus requires the tested OpenWiki version 0.3.3.")
 		return item
 	}
 	if item.ID == "gbrain" && item.Version != testedGBrainVersion {
@@ -408,7 +408,7 @@ func infrastructureDefinitions() []InfrastructureItem {
 			Summary:        "Compile code and repository documents into reviewable Markdown knowledge.",
 			Description:    "Nexus runs the pinned OpenWiki release in an isolated Git snapshot, normalizes only its openwiki/ output, validates the result, and presents a proposal instead of allowing direct project writes.",
 			GitHubURL:      "https://github.com/openwiki-ai/openwiki",
-			InstallCommand: "npm install --global openwiki@0.2.0",
+			InstallCommand: "npm install --global openwiki@0.3.3",
 			CommonCommands: []string{"openwiki --help", "openwiki code --update --print"},
 			Source:         "built_in",
 			Installable:    true,
@@ -462,7 +462,7 @@ func infrastructureInstallCommand(id string) ([]string, bool) {
 	commands := map[string][]string{
 		"rtk":       {"npm", "install", "-g", "rtk"},
 		"codegraph": {"npm", "install", "-g", "@colbymchenry/codegraph"},
-		"openwiki":  {"npm", "install", "--global", "openwiki@0.2.0"},
+		"openwiki":  {"npm", "install", "--global", "openwiki@0.3.3"},
 		"gbrain":    {"bun", "install", "--global", "github:garrytan/gbrain#" + testedGBrainCommit},
 		"repomix":   {"npm", "install", "-g", "repomix"},
 	}
@@ -473,7 +473,7 @@ func infrastructureInstallCommand(id string) ([]string, bool) {
 func infrastructureUpdateCommand(id string) ([]string, bool) {
 	commands := map[string][]string{
 		"codegraph": {"codegraph", "upgrade"},
-		"openwiki":  {"npm", "install", "--global", "openwiki@0.2.0"},
+		"openwiki":  {"npm", "install", "--global", "openwiki@0.3.3"},
 		"gbrain":    {"bun", "install", "--global", "github:garrytan/gbrain#" + testedGBrainCommit},
 		"repomix":   {"npm", "update", "-g", "repomix"},
 	}

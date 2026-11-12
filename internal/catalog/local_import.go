@@ -11,13 +11,18 @@ import (
 )
 
 type UserProjectRecord struct {
-	ProjectID     string `json:"projectId"`
-	ProjectName   string `json:"projectName"`
-	Path          string `json:"path"`
-	RepoKey       string `json:"repoKey"`
-	ProjectType   string `json:"projectType,omitempty"`
-	ImportedAt    string `json:"importedAt"`
-	LastScannedAt string `json:"lastScannedAt"`
+	ProjectID                 string            `json:"projectId"`
+	ProjectName               string            `json:"projectName"`
+	Path                      string            `json:"path"`
+	RepoKey                   string            `json:"repoKey"`
+	ProjectType               string            `json:"projectType,omitempty"`
+	ImportedAt                string            `json:"importedAt"`
+	LastScannedAt             string            `json:"lastScannedAt"`
+	TemplateSyncFiles         map[string]string `json:"templateSyncFiles,omitempty"`
+	TemplateSyncInitialized   bool              `json:"templateSyncInitialized,omitempty"`
+	TemplateSyncSchemaVersion int               `json:"templateSyncSchemaVersion,omitempty"`
+	TemplateRevision          string            `json:"templateRevision,omitempty"`
+	TemplateSyncedAt          string            `json:"templateSyncedAt,omitempty"`
 }
 
 type UserProjectIndex struct {
@@ -145,6 +150,21 @@ func upsertUserProjectRecord(record UserProjectRecord) error {
 			if record.ImportedAt == "" {
 				record.ImportedAt = index.Projects[i].ImportedAt
 			}
+			if record.TemplateSyncFiles == nil {
+				record.TemplateSyncFiles = cloneTemplateSyncFileHashes(index.Projects[i].TemplateSyncFiles)
+			}
+			if index.Projects[i].TemplateSyncInitialized {
+				record.TemplateSyncInitialized = true
+			}
+			if record.TemplateSyncSchemaVersion == 0 {
+				record.TemplateSyncSchemaVersion = index.Projects[i].TemplateSyncSchemaVersion
+			}
+			if record.TemplateRevision == "" {
+				record.TemplateRevision = index.Projects[i].TemplateRevision
+			}
+			if record.TemplateSyncedAt == "" {
+				record.TemplateSyncedAt = index.Projects[i].TemplateSyncedAt
+			}
 			index.Projects[i] = record
 			replaced = true
 			break
@@ -154,6 +174,92 @@ func upsertUserProjectRecord(record UserProjectRecord) error {
 		index.Projects = append(index.Projects, record)
 	}
 	return writeUserProjectIndex(index)
+}
+
+func projectTemplateSyncFiles(projectPath string) map[string]string {
+	index, ok := readUserProjectIndex()
+	if !ok {
+		return nil
+	}
+	for _, record := range index.Projects {
+		if sameProjectPath(record.Path, projectPath) {
+			return cloneTemplateSyncFileHashes(record.TemplateSyncFiles)
+		}
+	}
+	return nil
+}
+
+func projectTemplateSyncVersion(projectPath string) (int, string, string) {
+	index, ok := readUserProjectIndex()
+	if !ok {
+		return 0, "", ""
+	}
+	for _, record := range index.Projects {
+		if sameProjectPath(record.Path, projectPath) {
+			return record.TemplateSyncSchemaVersion, record.TemplateRevision, record.TemplateSyncedAt
+		}
+	}
+	return 0, "", ""
+}
+
+func projectTemplateSyncHistoryNeeded(projectPath string) bool {
+	index, ok := readUserProjectIndex()
+	if ok {
+		for _, record := range index.Projects {
+			if sameProjectPath(record.Path, projectPath) {
+				return !record.TemplateSyncInitialized
+			}
+		}
+	}
+	return true
+}
+
+func persistProjectTemplateSyncFiles(project Project, files map[string]string, revision string, syncedAt string) error {
+	projectPath := projectLocalRoot(project)
+	if projectPath == "" {
+		return fmt.Errorf("project %s has no local path for template sync metadata", project.ID)
+	}
+	if syncedAt == "" {
+		syncedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	index, _ := readUserProjectIndex()
+	for i := range index.Projects {
+		if sameProjectPath(index.Projects[i].Path, projectPath) {
+			index.Projects[i].TemplateSyncFiles = cloneTemplateSyncFileHashes(files)
+			index.Projects[i].TemplateSyncInitialized = true
+			index.Projects[i].TemplateSyncSchemaVersion = 1
+			index.Projects[i].TemplateRevision = revision
+			index.Projects[i].TemplateSyncedAt = syncedAt
+			return writeUserProjectIndex(index)
+		}
+	}
+	now := time.Now().Format(time.RFC3339)
+	index.Projects = append(index.Projects, UserProjectRecord{
+		ProjectID:                 project.ID,
+		ProjectName:               project.Name,
+		Path:                      projectPath,
+		RepoKey:                   project.RepoKey,
+		ProjectType:               project.ProjectType,
+		ImportedAt:                now,
+		LastScannedAt:             now,
+		TemplateSyncFiles:         cloneTemplateSyncFileHashes(files),
+		TemplateSyncInitialized:   true,
+		TemplateSyncSchemaVersion: 1,
+		TemplateRevision:          revision,
+		TemplateSyncedAt:          syncedAt,
+	})
+	return writeUserProjectIndex(index)
+}
+
+func cloneTemplateSyncFileHashes(files map[string]string) map[string]string {
+	if files == nil {
+		return nil
+	}
+	cloned := make(map[string]string, len(files))
+	for path, hash := range files {
+		cloned[path] = hash
+	}
+	return cloned
 }
 
 func removeUserProjectRecord(projectPath string) error {

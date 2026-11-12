@@ -1688,6 +1688,12 @@ func btdRuleTemplates() []TemplateItem {
 			updatedAt: "2026-07-15 00:00",
 		},
 		{
+			id:        "test-driven-change",
+			summary:   "Defines necessary change scope, test-design classification, and evidence-based verification.",
+			content:   "Classify each change first; test behavioral changes before implementation, reproduce defects before fixes, and verify contracts at their boundaries.",
+			updatedAt: "2026-11-11 15:08",
+		},
+		{
 			id:        "unity-01-project-model",
 			summary:   "Unity project model rule for Runtime/Editor boundaries, Prefab, Scene, .meta, generated files, and serialized references.",
 			content:   "Separate Runtime and Editor code; do not hand-edit generated Views; Prefab, Scene, .meta, and asset changes require evidence.",

@@ -17,7 +17,39 @@ func ParseFrontmatter(content string) (Frontmatter, string, bool) {
 	after := text[4+end+len("\n---"):]
 	after = strings.TrimLeft(after, "\n")
 	fm := Frontmatter{Raw: raw}
+	// blockList collects "- item" lines under a top-level list key written in
+	// block style (the form OpenWiki 0.3 emits for tags and sourcePaths).
+	var blockList *[]string
+	setList := func(target *[]string, value string, indent int) {
+		blockList = nil
+		if value == "" {
+			if indent == 0 {
+				*target = nil
+				blockList = target
+			}
+			return
+		}
+		// A nested key (for example openwiki.source_paths) must not replace the
+		// top-level list that is already set.
+		if indent == 0 || len(*target) == 0 {
+			*target = parseInlineList(value)
+		}
+	}
 	for _, line := range strings.Split(raw, "\n") {
+		if blockList != nil {
+			trimmedLine := strings.TrimSpace(line)
+			if trimmedLine == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmedLine, "- ") {
+				if item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmedLine, "- ")), "\"'"); item != "" {
+					*blockList = append(*blockList, item)
+				}
+				continue
+			}
+			blockList = nil
+		}
+		indent := leadingSpaces(line)
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -34,11 +66,11 @@ func ParseFrontmatter(content string) (Frontmatter, string, bool) {
 		case "resource":
 			fm.Resource = value
 		case "tags":
-			fm.Tags = parseInlineList(value)
+			setList(&fm.Tags, value, indent)
 		case "depends_on", "dependsOn":
-			fm.DependsOn = parseInlineList(value)
+			setList(&fm.DependsOn, value, indent)
 		case "see_also", "seeAlso":
-			fm.SeeAlso = parseInlineList(value)
+			setList(&fm.SeeAlso, value, indent)
 		case "status":
 			fm.Status = value
 		case "owner":
@@ -47,8 +79,10 @@ func ParseFrontmatter(content string) (Frontmatter, string, bool) {
 			fm.Timestamp = value
 		case "managed_by", "managedBy":
 			fm.ManagedBy = value
+		case "symbols":
+			setList(&fm.Symbols, value, indent)
 		case "source_paths", "sourcePaths":
-			fm.SourcePaths = parseInlineList(value)
+			setList(&fm.SourcePaths, value, indent)
 		case "source_revision", "sourceRevision":
 			fm.SourceRevision = value
 		case "generated_by", "generatedBy":
@@ -66,6 +100,9 @@ func parseRoutingMetadata(raw string) RoutingMetadata {
 	section := ""
 	inPairs := false
 	pairIndex := -1
+	// listTarget collects block-list items ("- value") under an empty "zh:" or
+	// "en:" key, the form OpenWiki writes for aliases and keywords.
+	var listTarget *[]string
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -77,6 +114,7 @@ func parseRoutingMetadata(raw string) RoutingMetadata {
 			section = ""
 			inPairs = false
 			pairIndex = -1
+			listTarget = nil
 			continue
 		}
 		if !inRouting {
@@ -89,6 +127,7 @@ func parseRoutingMetadata(raw string) RoutingMetadata {
 			section = key
 			inPairs = false
 			pairIndex = -1
+			listTarget = nil
 			if ok && value != "" {
 				switch key {
 				case "aliases":
@@ -106,13 +145,16 @@ func parseRoutingMetadata(raw string) RoutingMetadata {
 			}
 			key = strings.TrimSpace(key)
 			value = strings.TrimSpace(value)
+			listTarget = nil
 			switch section {
 			case "aliases":
 				switch key {
 				case "zh":
 					routing.Aliases.ZH = parseInlineList(value)
+					listTarget = &routing.Aliases.ZH
 				case "en":
 					routing.Aliases.EN = parseInlineList(value)
+					listTarget = &routing.Aliases.EN
 				case "pairs":
 					inPairs = true
 				}
@@ -120,9 +162,20 @@ func parseRoutingMetadata(raw string) RoutingMetadata {
 				switch key {
 				case "zh":
 					routing.Keywords.ZH = parseInlineList(value)
+					listTarget = &routing.Keywords.ZH
 				case "en":
 					routing.Keywords.EN = parseInlineList(value)
+					listTarget = &routing.Keywords.EN
 				}
+			}
+			if value != "" {
+				listTarget = nil
+			}
+			continue
+		}
+		if listTarget != nil && indent >= 6 && strings.HasPrefix(trimmed, "- ") {
+			if item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")), "\""); item != "" {
+				*listTarget = append(*listTarget, item)
 			}
 			continue
 		}

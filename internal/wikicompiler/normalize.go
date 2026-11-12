@@ -356,8 +356,13 @@ func locateRoutingAliases(lines []string) (routingIndex, aliasesIndex int, hasAl
 			continue
 		}
 		if inAliases && indent >= 4 {
-			_, value, ok := strings.Cut(strings.TrimPrefix(trimmed, "- "), ":")
-			if ok && inlineListHasValues(value) {
+			item := strings.TrimPrefix(trimmed, "- ")
+			_, value, ok := strings.Cut(item, ":")
+			switch {
+			case ok && inlineListHasValues(value):
+				hasAliases = true
+			case !ok && strings.HasPrefix(trimmed, "- ") && strings.TrimSpace(item) != "":
+				// Block-list alias item, e.g. "      - 账号认证".
 				hasAliases = true
 			}
 		}
@@ -523,7 +528,7 @@ func isGeneratedDomainDirectoryIndex(relative, content string) bool {
 	}
 	frontmatter, body, hasFrontmatter := splitFrontmatter(strings.ReplaceAll(content, "\r\n", "\n"))
 	if !hasFrontmatter {
-		return false
+		return isPlainDirectoryListing(content)
 	}
 	documentType := strings.ToLower(frontmatterScalar(frontmatter, "type"))
 	description := strings.ToLower(frontmatterScalar(frontmatter, "description"))
@@ -531,6 +536,29 @@ func isGeneratedDomainDirectoryIndex(relative, content string) bool {
 	return documentType == "documentation index" ||
 		strings.Contains(description, "files and subdirectories") ||
 		strings.HasPrefix(normalizedBody, "# directories")
+}
+
+// isPlainDirectoryListing recognises the frontmatter-less directory index that
+// OpenWiki 0.3.x writes: a "# Files"/"# Directories" heading followed only by a
+// bullet list of links. Anything with prose is substantive knowledge.
+func isPlainDirectoryListing(content string) bool {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n")), "\n")
+	switch strings.ToLower(strings.TrimSpace(lines[0])) {
+	case "# files", "# directories", "# files and directories":
+	default:
+		return false
+	}
+	for _, line := range lines[1:] {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "":
+		case strings.EqualFold(line, "# files"), strings.EqualFold(line, "# directories"):
+		case strings.HasPrefix(line, "- ["), strings.HasPrefix(line, "* ["):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func rewriteMarkdownLinks(content, sourceRelative, destination string, destinations map[string]string) string {
@@ -551,6 +579,17 @@ func rewriteMarkdownLinks(content, sourceRelative, destination string, destinati
 		resolved := path.Clean(path.Join(path.Dir(sourceRelative), strings.TrimPrefix(target, "./")))
 		targetDestination, ok := destinations[resolved]
 		if !ok {
+			// A link that climbs out of openwiki/ points at a repository file
+			// (source code or a document). The page moves deeper when it is
+			// promoted into the KnowledgeBase, so re-aim the link at the same
+			// repository path from the new location.
+			if repositoryPath, outside := strings.CutPrefix(resolved, "../"); outside && repositoryPath != "" && !strings.HasPrefix(repositoryPath, "..") {
+				relativeTarget, err := filepath.Rel(filepath.FromSlash(path.Dir(destination)), filepath.FromSlash(repositoryPath))
+				if err != nil {
+					return match
+				}
+				return "](" + filepath.ToSlash(relativeTarget) + anchor + ")"
+			}
 			return match
 		}
 		relativeTarget, err := filepath.Rel(filepath.FromSlash(path.Dir(destination)), filepath.FromSlash(targetDestination))

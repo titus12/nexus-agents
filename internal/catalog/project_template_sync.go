@@ -181,10 +181,10 @@ func synchronizeTemplateGitignore(projectRoot string) error {
 }
 
 func isProtectedProjectKnowledgePath(relativePath string) bool {
-	normalized := filepath.ToSlash(filepath.Clean(relativePath))
-	return normalized == "KnowledgeBase/Setting.yaml" ||
-		normalized == "KnowledgeBase/project" ||
-		strings.HasPrefix(normalized, "KnowledgeBase/project/")
+	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(relativePath)))
+	return normalized == "knowledgebase/setting.yaml" ||
+		normalized == "knowledgebase/project" ||
+		strings.HasPrefix(normalized, "knowledgebase/project/")
 }
 
 func safeProjectDestination(projectRoot string, relativePath string) (string, error) {

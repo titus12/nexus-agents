@@ -101,13 +101,13 @@ func BuildInventory(ctx context.Context, projectRoot string, runner GitRunner, c
 		if isManifest(base, ext) {
 			inventory.Manifests = append(inventory.Manifests, relative)
 		}
-		if strings.HasPrefix(base, "readme") {
+		if isReadmePath(base, ext) {
 			inventory.Readmes = append(inventory.Readmes, relative)
 		}
 		if strings.HasPrefix(strings.ToLower(relative), "knowledgebase/") {
 			inventory.ExistingKB = append(inventory.ExistingKB, relative)
 		}
-		if !ExtensionAllowed(allowedExtensions, ext) || isLikelyBinaryPath(relative) {
+		if !inventoryCandidateAllowed(relative, base, ext, allowedExtensions) {
 			continue
 		}
 		category := inventoryCategory(relative)
@@ -143,6 +143,7 @@ func BuildInventory(ctx context.Context, projectRoot string, runner GitRunner, c
 
 func DiscoverPolicy(ctx context.Context, projectRoot string, runner GitRunner, client DiscoveryClient, codeGraph CodeGraphClient) (ScanPolicyProposal, error) {
 	profile := DefaultProfile()
+	profile.Scan.Extensions = append([]string(nil), DefaultPolicyDiscoveryExtensions...)
 	inventory, err := BuildInventory(ctx, projectRoot, runner, codeGraph, profile.Scan)
 	if err != nil {
 		return ScanPolicyProposal{}, err
@@ -178,84 +179,98 @@ func DiscoverPolicy(ctx context.Context, projectRoot string, runner GitRunner, c
 		fallback.Warnings = append(fallback.Warnings, "AI refinement violated scan-policy safety rules: "+err.Error())
 		return fallback, nil
 	}
-	proposal.Rules = mergeDiscoveryRules(fallback.Rules, proposal.Rules)
+	mergedRules, mergeWarnings := mergeDiscoveryRules(fallback.Rules, proposal.Rules, inventory)
+	proposal.Rules = mergedRules
+	proposal.Warnings = append(proposal.Warnings, mergeWarnings...)
+	proposal.Warnings = append(proposal.Warnings, uncoveredPolicyWarnings(proposal.Rules, inventory)...)
 	return proposal, nil
 }
 
-func mergeDiscoveryRules(baseline []ScanRule, refined []ScanRule) []ScanRule {
-	merged := append([]ScanRule(nil), refined...)
-	seen := make(map[string]bool, len(refined))
+func mergeDiscoveryRules(baseline []ScanRule, refined []ScanRule, inventory RepositoryInventory) ([]ScanRule, []string) {
+	var warnings []string
+	acceptedRefinements := make([]ScanRule, 0, len(refined))
 	for _, rule := range refined {
-		seen[rule.Action+"\x00"+rule.Pattern] = true
+		if rule.Action == "include" && (includeMatchesThirdParty(rule.Pattern, inventory.Files) || includeCrossesMixedRoots(rule.Pattern, inventory)) {
+			warnings = append(warnings, "AI refinement included third-party files or crossed ownership/module boundaries; that include was discarded and safe module rules were retained.")
+			continue
+		}
+		acceptedRefinements = append(acceptedRefinements, rule)
+	}
+
+	merged := make([]ScanRule, 0, len(acceptedRefinements)+len(baseline))
+	seen := map[string]bool{}
+	appendRule := func(rule ScanRule) {
+		key := rule.Action + "\x00" + rule.Pattern
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		merged = append(merged, rule)
+	}
+	for _, rule := range acceptedRefinements {
+		appendRule(rule)
+	}
+	for _, rule := range baseline {
+		if rule.Action == "exclude" {
+			appendRule(rule)
+		}
 	}
 	for _, rule := range baseline {
 		if rule.Action != "include" {
 			continue
 		}
-		key := rule.Action + "\x00" + rule.Pattern
-		if seen[key] {
+		candidates := matchingPolicyCandidates(rule.Pattern, inventory.Files)
+		if len(candidates) == 0 || aiDecidedAllCandidates(candidates, acceptedRefinements) {
 			continue
 		}
-		merged = append(merged, rule)
-		seen[key] = true
+		appendRule(rule)
 	}
-	return merged
+	return merged, uniqueSorted(warnings)
 }
 
 func deterministicPolicy(inventory RepositoryInventory) ScanPolicyProposal {
-	directories := map[string]int{}
-	rootFiles := map[string]bool{}
-	specialFiles := map[string]bool{}
-	for _, manifest := range inventory.Manifests {
-		specialFiles[manifest] = true
-	}
-	for _, readme := range inventory.Readmes {
-		specialFiles[readme] = true
-	}
+	rules := defaultPolicyExclusions(inventory)
+	includeRules := map[string]ScanRule{}
+	moduleRoots := policyModuleRoots(inventory.Manifests)
 	for _, file := range inventory.Files {
 		relative := normalizeRelativePath(file.Path)
-		if relative == "" {
+		if relative == "" || file.Category == "knowledge" || isDefaultPolicyExcluded(relative) {
 			continue
 		}
-		top := strings.Split(relative, "/")[0]
-		if !IsHardExcluded(top) && top != "KnowledgeBase" {
-			if strings.Contains(relative, "/") {
-				directories[top]++
-			} else {
-				rootFiles[relative] = true
+		category := file.Category
+		if category == "generated_dependency" || category == "code_config" {
+			continue
+		}
+		pattern := relative
+		priority := "high"
+		reason := "Project-owned documentation or manifest."
+		switch category {
+		case "manifest":
+			reason = "Recognized project manifest or contract."
+		case "docs_contract":
+			pattern = documentationRulePattern(relative)
+			reason = "Project-owned documentation or API contract."
+		case "code", "tests":
+			root := policyRootForPath(relative, moduleRoots)
+			if root != "" {
+				pattern = root + "/**"
 			}
-		}
-	}
-	var rules []ScanRule
-	for _, directory := range sortedMapKeys(directories) {
-		category := "code"
-		reason := "Git-tracked repository content discovered by Nexus."
-		lower := strings.ToLower(directory)
-		if lower == "docs" || strings.Contains(lower, "doc") {
-			category = "docs"
-			reason = "Repository-owned documentation."
-		}
-		rules = append(rules, ScanRule{Pattern: directory + "/**", Action: "include", Category: category, Priority: "normal", Reason: reason, Confidence: 0.75})
-	}
-	for _, file := range sortedMapKeys(rootFiles) {
-		if specialFiles[file] {
+			if category == "tests" {
+				priority = "low"
+			} else {
+				priority = "normal"
+			}
+			reason = "Project-owned source and behavior evidence."
+		default:
 			continue
 		}
-		category := "code"
-		reason := "Git-tracked repository content discovered by Nexus."
-		lower := strings.ToLower(file)
-		if lower == "readme.md" || strings.Contains(lower, "doc") || strings.HasPrefix(lower, "change") {
-			category = "docs"
-			reason = "Repository-owned documentation."
+		rule := ScanRule{Pattern: pattern, Action: "include", Category: category, Priority: priority, Reason: reason, Confidence: 0.9}
+		key := rule.Action + "\x00" + rule.Pattern
+		if existing, ok := includeRules[key]; !ok || RankScanPriority(rule.Priority) > RankScanPriority(existing.Priority) {
+			includeRules[key] = rule
 		}
-		rules = append(rules, ScanRule{Pattern: file, Action: "include", Category: category, Priority: "normal", Reason: reason, Confidence: 0.75})
 	}
-	for _, manifest := range inventory.Manifests {
-		rules = append(rules, ScanRule{Pattern: manifest, Action: "include", Category: "manifest", Priority: "high", Reason: "Project manifest or contract.", Confidence: 0.95})
-	}
-	for _, readme := range inventory.Readmes {
-		rules = append(rules, ScanRule{Pattern: readme, Action: "include", Category: "docs", Priority: "high", Reason: "Repository README.", Confidence: 0.95})
-	}
+	rules = append(rules, orderedPolicyRules(includeRules)...)
 	return ScanPolicyProposal{
 		Revision:       inventory.Revision,
 		Rules:          rules,
@@ -265,8 +280,289 @@ func deterministicPolicy(inventory RepositoryInventory) ScanPolicyProposal {
 	}
 }
 
+func inventoryCandidateAllowed(relative, base, extension string, allowedExtensions []string) bool {
+	if !ExtensionAllowed(allowedExtensions, extension) || isLikelyBinaryPath(relative) {
+		return false
+	}
+	if isManifest(base, extension) || isContractOrDoc(relative) {
+		return true
+	}
+	switch extension {
+	case ".json", ".asmdef", ".csproj", ".sln", ".mod", ".toml", ".xml", ".gradle":
+		// These extensions are admitted only for recognized manifests or
+		// contracts; unrelated project data files are not scan candidates.
+		return false
+	default:
+		return true
+	}
+}
+
+func isReadmePath(base, extension string) bool {
+	if !strings.HasPrefix(strings.ToLower(base), "readme") {
+		return false
+	}
+	switch strings.ToLower(extension) {
+	case ".md", ".mdx", ".rst", ".adoc":
+		return true
+	default:
+		return false
+	}
+}
+
+func policyModuleRoots(manifests []string) []string {
+	seen := map[string]bool{}
+	var roots []string
+	for _, manifest := range manifests {
+		root := normalizeRelativePath(path.Dir(manifest))
+		if root == "" || root == "." || isThirdPartyPath(root) || seen[root] {
+			continue
+		}
+		seen[root] = true
+		roots = append(roots, root)
+	}
+	sort.Slice(roots, func(i, j int) bool {
+		if len(roots[i]) != len(roots[j]) {
+			return len(roots[i]) > len(roots[j])
+		}
+		return roots[i] < roots[j]
+	})
+	return roots
+}
+
+func policyRootForPath(relative string, moduleRoots []string) string {
+	relative = normalizeRelativePath(relative)
+	for _, moduleRoot := range moduleRoots {
+		if relative == moduleRoot {
+			return moduleRoot
+		}
+		if !strings.HasPrefix(relative, moduleRoot+"/") {
+			continue
+		}
+		remainder := strings.TrimPrefix(relative, moduleRoot+"/")
+		firstChild := strings.SplitN(remainder, "/", 2)[0]
+		if strings.Contains(remainder, "/") && path.Ext(firstChild) == "" {
+			return path.Join(moduleRoot, firstChild)
+		}
+		return moduleRoot
+	}
+
+	segments := strings.Split(relative, "/")
+	if len(segments) < 2 {
+		return ""
+	}
+	if strings.EqualFold(segments[0], "Assets") {
+		if path.Dir(relative) == "Assets" {
+			return ""
+		}
+		return path.Join(segments[0], segments[1])
+	}
+	return segments[0]
+}
+
+func documentationRulePattern(relative string) string {
+	directory := path.Dir(relative)
+	if directory == "." {
+		return relative
+	}
+	return path.Join(directory, "**"+path.Ext(relative))
+}
+
+func defaultPolicyExclusions(inventory RepositoryInventory) []ScanRule {
+	patterns := map[string]bool{}
+	for _, pattern := range []string{
+		"ThirdParty/**", "**/ThirdParty/**", "thirdparty/**", "**/thirdparty/**",
+		"third_party/**", "**/third_party/**", "third-party/**", "**/third-party/**",
+		"gen/**", "**/gen/**", "generated/**", "**/generated/**",
+		"*.generated.*", "**/*.generated.*", "*.meta", "**/*.meta",
+		"*.lock", "**/*.lock", "package-lock.json", "**/package-lock.json",
+	} {
+		patterns[pattern] = true
+	}
+	for _, file := range inventory.Files {
+		if pattern := defaultExclusionPatternForPath(file.Path); pattern != "" {
+			patterns[pattern] = true
+		}
+	}
+	keys := sortedMapKeys(patterns)
+	rules := make([]ScanRule, 0, len(keys))
+	for _, pattern := range keys {
+		rules = append(rules, ScanRule{
+			Pattern: pattern, Action: "exclude", Category: "default_exclusion", Priority: "high",
+			Reason:     "Third-party, generated, lock, or Unity metadata files are outside the default knowledge scope.",
+			Confidence: 0.98,
+		})
+	}
+	return rules
+}
+
+func defaultExclusionPatternForPath(relative string) string {
+	relative = normalizeRelativePath(relative)
+	segments := strings.Split(relative, "/")
+	for index, segment := range segments {
+		switch strings.ToLower(segment) {
+		case "thirdparty", "third_party", "third-party", "gen", "generated":
+			return path.Join(append(segments[:index+1], "**")...)
+		}
+	}
+	base := strings.ToLower(path.Base(relative))
+	if strings.Contains(base, ".generated.") || strings.HasSuffix(base, ".lock") || base == "package-lock.json" {
+		return relative
+	}
+	return ""
+}
+
+func isDefaultPolicyExcluded(relative string) bool {
+	return isThirdPartyPath(relative) || isGeneratedPolicyPath(relative)
+}
+
+func isThirdPartyPath(relative string) bool {
+	for _, segment := range strings.Split(strings.ToLower(normalizeRelativePath(relative)), "/") {
+		switch segment {
+		case "thirdparty", "third_party", "third-party":
+			return true
+		}
+	}
+	return false
+}
+
+func isGeneratedPolicyPath(relative string) bool {
+	for _, segment := range strings.Split(strings.ToLower(normalizeRelativePath(relative)), "/") {
+		if segment == "gen" || segment == "generated" {
+			return true
+		}
+	}
+	return isGeneratedOrDependency(strings.ToLower(relative))
+}
+
+func orderedPolicyRules(rules map[string]ScanRule) []ScanRule {
+	keys := sortedMapKeys(rules)
+	ordered := make([]ScanRule, 0, len(keys))
+	for _, key := range keys {
+		ordered = append(ordered, rules[key])
+	}
+	return ordered
+}
+
+func matchingPolicyCandidates(pattern string, files []InventoryFile) []string {
+	var paths []string
+	for _, file := range files {
+		if file.Category == "knowledge" || isDefaultPolicyExcluded(file.Path) {
+			continue
+		}
+		if matchScanPattern(pattern, file.Path) {
+			paths = append(paths, file.Path)
+		}
+	}
+	return paths
+}
+
+func aiDecidedAllCandidates(candidates []string, rules []ScanRule) bool {
+	for _, candidate := range candidates {
+		decided := false
+		for _, rule := range rules {
+			if matchScanPattern(rule.Pattern, candidate) {
+				decided = true
+				break
+			}
+		}
+		if !decided {
+			return false
+		}
+	}
+	return true
+}
+
+func includeCrossesMixedRoots(pattern string, inventory RepositoryInventory) bool {
+	assetChildren := map[string]bool{}
+	matchedModules := map[string]bool{}
+	firstParty, thirdParty := false, false
+	moduleRoots := policyModuleRoots(inventory.Manifests)
+	for _, file := range inventory.Files {
+		relative := normalizeRelativePath(file.Path)
+		if file.Category == "knowledge" || !matchScanPattern(pattern, relative) {
+			continue
+		}
+		segments := strings.Split(relative, "/")
+		if len(segments) > 1 && strings.EqualFold(segments[0], "Assets") {
+			assetChildren[segments[1]] = true
+		}
+		if isThirdPartyPath(relative) {
+			thirdParty = true
+		} else if !isGeneratedPolicyPath(relative) {
+			firstParty = true
+		}
+		for _, moduleRoot := range moduleRoots {
+			if relative == moduleRoot || strings.HasPrefix(relative, moduleRoot+"/") {
+				matchedModules[moduleRoot] = true
+				break
+			}
+		}
+	}
+	if firstParty && thirdParty {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSuffix(pattern, "/**"), "Assets") && len(assetChildren) > 1 {
+		return true
+	}
+	return len(matchedModules) > 1
+}
+
+func includeMatchesThirdParty(pattern string, files []InventoryFile) bool {
+	for _, file := range files {
+		if isThirdPartyPath(file.Path) && matchScanPattern(pattern, file.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+func uncoveredPolicyWarnings(rules []ScanRule, inventory RepositoryInventory) []string {
+	total := map[string]int{}
+	selected := map[string]int{}
+	for _, file := range inventory.Files {
+		if file.Category == "knowledge" || isDefaultPolicyExcluded(file.Path) {
+			continue
+		}
+		label := ""
+		switch file.Category {
+		case "code", "tests":
+			label = "project source and tests"
+		case "docs_contract":
+			label = "project documentation and contracts"
+		case "manifest":
+			label = "recognized project manifests"
+		}
+		if label == "" {
+			continue
+		}
+		total[label]++
+		included, excluded := false, false
+		for _, rule := range rules {
+			if !matchScanPattern(rule.Pattern, file.Path) {
+				continue
+			}
+			if rule.Action == "exclude" {
+				excluded = true
+			} else {
+				included = true
+			}
+		}
+		if included && !excluded {
+			selected[label]++
+		}
+	}
+	var warnings []string
+	for _, label := range sortedMapKeys(total) {
+		if total[label] > 0 && selected[label] == 0 {
+			warnings = append(warnings, "Tracked "+label+" are available but none are included by the refined scan policy.")
+		}
+	}
+	return warnings
+}
+
 func ProfileFromDiscovery(proposal ScanPolicyProposal, reviewer string) Profile {
 	profile := DefaultProfile()
+	profile.Scan.Extensions = append([]string(nil), DefaultPolicyDiscoveryExtensions...)
 	profile.Discovery.GeneratedFromRevision = proposal.Revision
 	profile.Discovery.GeneratedAt = time.Now().Format(time.RFC3339)
 	profile.Discovery.Reviewed = strings.TrimSpace(reviewer) != ""
@@ -283,24 +579,29 @@ func inventoryCategory(relative string) string {
 	if strings.HasPrefix(lower, "knowledgebase/") {
 		return "knowledge"
 	}
+	if isThirdPartyPath(lower) || isGeneratedPolicyPath(lower) {
+		return "generated_dependency"
+	}
+	if isManifest(path.Base(lower), path.Ext(lower)) {
+		return "manifest"
+	}
 	if isContractOrDoc(lower) {
 		return "docs_contract"
 	}
 	if isTestPath(lower) {
 		return "tests"
 	}
-	if isGeneratedOrDependency(lower) {
-		return "generated_dependency"
-	}
-	return "code_config"
+	return "code"
 }
 
 func isManifest(base, ext string) bool {
+	base = strings.ToLower(base)
+	ext = strings.ToLower(ext)
 	switch base {
 	case "go.mod", "package.json", "pyproject.toml", "pom.xml", "cargo.toml", "build.gradle", "settings.gradle":
 		return true
 	}
-	return ext == ".csproj" || ext == ".sln"
+	return ext == ".csproj" || ext == ".sln" || ext == ".asmdef"
 }
 
 func isLikelyBinaryPath(relative string) bool {

@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	defaultQueryRewriteModel       = "deepseek-v4-flash"
+	defaultQueryRewriteModel       = "deepseek-v4.1-flash-1017"
 	defaultQueryRewriteBaseURL     = "https://lumos.diandian.info/winky/deepseek/v1"
-	defaultQueryRewriteAPIKeyEnv   = "DEEPSEEK_API_KEY"
+	defaultQueryRewriteAPIKeyEnv   = "WINKY_API_KEY"
 	defaultQueryRewriteTimeoutMS   = 10000
 	defaultQueryRewriteMaxKeywords = 12
 )

@@ -33,7 +33,11 @@ import type {
   ProjectGroupInput,
   ProjectInput,
   ProjectRescanResult,
+  ProjectTemplateSyncApplyResult,
+  ProjectTemplateSyncPreview,
   ProjectTemplateSyncResult,
+  ProjectTemplateReverseSyncApplyResult,
+  ProjectTemplateReverseSyncPreview,
   TemplateInput,
   TemplateInitializationInput,
   TemplateInitializationPreview,
@@ -293,6 +297,28 @@ export function rescanProject(projectId: string): Promise<ProjectRescanResult> {
 export function syncProjectTemplates(projectId: string): Promise<ProjectTemplateSyncResult> {
   return fetchJSON<ProjectTemplateSyncResult>(`/api/projects/${encodeURIComponent(projectId)}/template-sync`, {
     method: "POST",
+  });
+}
+
+export function previewProjectTemplateSync(projectId: string): Promise<ProjectTemplateSyncPreview> {
+  return fetchJSON<ProjectTemplateSyncPreview>(`/api/projects/${encodeURIComponent(projectId)}/template-sync/preview`);
+}
+
+export function applyProjectTemplateSync(projectId: string, planId: string): Promise<ProjectTemplateSyncApplyResult> {
+  return fetchJSON<ProjectTemplateSyncApplyResult>(`/api/projects/${encodeURIComponent(projectId)}/template-sync/apply`, {
+    method: "POST",
+    body: JSON.stringify({ planId }),
+  });
+}
+
+export function previewProjectTemplateReverseSync(projectId: string): Promise<ProjectTemplateReverseSyncPreview> {
+  return fetchJSON<ProjectTemplateReverseSyncPreview>(`/api/projects/${encodeURIComponent(projectId)}/template-sync/reverse-preview`);
+}
+
+export function applyProjectTemplateReverseSync(projectId: string, planId: string): Promise<ProjectTemplateReverseSyncApplyResult> {
+  return fetchJSON<ProjectTemplateReverseSyncApplyResult>(`/api/projects/${encodeURIComponent(projectId)}/template-sync/reverse-apply`, {
+    method: "POST",
+    body: JSON.stringify({ planId }),
   });
 }
 

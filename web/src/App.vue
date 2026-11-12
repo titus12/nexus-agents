@@ -38,7 +38,10 @@ import {
   rejectKnowledgeProposal,
   rescanProject,
   syncProjectCopy,
-  syncProjectTemplates,
+  previewProjectTemplateSync,
+  applyProjectTemplateSync,
+  previewProjectTemplateReverseSync,
+  applyProjectTemplateReverseSync,
   saveKnowledgeSyncProfile,
   updateProjectGroups,
   updateTemplate,
@@ -71,6 +74,8 @@ import type {
   ProjectCopyKind,
   ProjectGroup,
   ProjectInput,
+  ProjectTemplateSyncPreview,
+  ProjectTemplateReverseSyncPreview,
   SyncStatus,
   TemplateInput,
   TemplateInitializationPreview,
@@ -98,6 +103,8 @@ type DrawerMode =
   | "template"
   | "project-copy"
   | "sync-preview"
+  | "template-sync-preview"
+  | "template-reverse-preview"
   | "route"
   | "proxy-test"
   | "infrastructure"
@@ -206,6 +213,10 @@ const projects = ref<Project[]>([]);
 const projectGroups = ref<ProjectGroup[]>([]);
 const projectConfigSets = ref<Record<string, ProjectCopy[]>>({});
 const projectTemplateSyncing = ref(false);
+const projectTemplateSyncPreview = ref<ProjectTemplateSyncPreview | null>(null);
+const projectTemplateSyncError = ref("");
+const projectTemplateReverseSyncPreview = ref<ProjectTemplateReverseSyncPreview | null>(null);
+const projectTemplateReverseSyncError = ref("");
 const infrastructureItems = ref<InfrastructureItem[]>([]);
 const availableInfrastructureItems = ref<InfrastructureItem[]>([]);
 const modelRoutes = ref<ModelRoute[]>([]);
@@ -482,6 +493,50 @@ function statusTone(status: string): string {
   return "gray";
 }
 
+function templateSyncActionLabel(action: string): string {
+  const labels: Record<string, string> = {
+    create: "新增",
+    update: "更新",
+    delete: "删除旧模板",
+    unchanged: "一致",
+    preserve_modified: "保留本地修改",
+    preserve_unmanaged: "保留项目文件",
+    skip_project_type: "项目类型不匹配",
+    skip_protected: "受保护",
+  };
+  return labels[action] ?? action;
+}
+
+function templateSyncActionTone(action: string): string {
+  if (action === "delete" || action === "preserve_modified") return "orange";
+  if (action === "update") return "purple";
+  if (action === "create") return "green";
+  if (action === "preserve_unmanaged") return "teal";
+  return "gray";
+}
+
+function templateReverseSyncActionLabel(action: string): string {
+  const labels: Record<string, string> = {
+    promote: "提交到 Nexus",
+    conflict: "两边都有修改",
+    unchanged: "内容一致",
+    nexus_ahead: "Nexus 有更新",
+    source_removed: "Nexus 已移除",
+    project_missing: "项目文件缺失",
+    skip_project_type: "项目类型不匹配",
+    skip_protected: "受保护",
+    skip_unsafe: "路径不安全",
+  };
+  return labels[action] ?? action;
+}
+
+function templateReverseSyncActionTone(action: string): string {
+  if (action === "promote") return "green";
+  if (action === "conflict" || action === "source_removed") return "orange";
+  if (action === "nexus_ahead") return "purple";
+  return "gray";
+}
+
 function kindIcon(kind: string): string {
   return (
     {
@@ -651,7 +706,7 @@ function knowledgeStageLabel(stage?: string) {
     analyzing_codegraph: "正在分析 CodeGraph 影响",
     fetching_external_evidence: "正在抓取外部参考资料",
     preparing_knowledge: "正在准备知识库输入",
-    compiling_openwiki: "正在编译 OpenWiki",
+    compiling_openwiki: "OpenWiki 正在生成 Proposal",
     validating_proposal: "正在校验生成内容",
     generating_proposal: "正在生成 Proposal",
     completed: "Proposal 已生成",
@@ -666,12 +721,19 @@ function knowledgeProgressLabel() {
   }
   const run = knowledgeProgressRun.value;
   if (!run) return "正在提交初始化任务";
+  if (run.stage === "compiling_openwiki") {
+    const detail = run.stageMessage ? `：${run.stageMessage}` : "";
+    const percent = run.stageMessage && typeof run.progress === "number" ? ` (${run.progress}%)` : "";
+    return `${knowledgeStageLabel(run.stage)}${detail}${percent}`;
+  }
   const progress = typeof run.progress === "number" ? ` (${run.progress}%)` : "";
   return `${knowledgeStageLabel(run.stage)}${progress}`;
 }
 
 function knowledgeProgressIsIndeterminate() {
-  return knowledgeGraphRebuildInProgress.value || !knowledgeProgressRun.value;
+  return knowledgeGraphRebuildInProgress.value
+    || !knowledgeProgressRun.value
+    || (knowledgeProgressRun.value.stage === "compiling_openwiki" && !knowledgeProgressRun.value.stageMessage);
 }
 
 function formatKnowledgeOperationElapsed() {
@@ -1072,6 +1134,36 @@ async function openSyncPreviewDrawer() {
   drawerMode.value = "sync-preview";
 }
 
+async function openProjectTemplateSyncPreview() {
+  if (!currentProject.value || projectTemplateSyncing.value) return;
+  projectTemplateSyncing.value = true;
+  projectTemplateSyncError.value = "";
+  try {
+    projectTemplateSyncPreview.value = await previewProjectTemplateSync(currentProject.value.id);
+    drawerMode.value = "template-sync-preview";
+  } catch (err) {
+    projectTemplateSyncError.value = err instanceof Error ? err.message : String(err);
+    showToast(`模板同步预览失败：${projectTemplateSyncError.value}`);
+  } finally {
+    projectTemplateSyncing.value = false;
+  }
+}
+
+async function openProjectTemplateReverseSyncPreview() {
+  if (!currentProject.value || projectTemplateSyncing.value) return;
+  projectTemplateSyncing.value = true;
+  projectTemplateReverseSyncError.value = "";
+  try {
+    projectTemplateReverseSyncPreview.value = await previewProjectTemplateReverseSync(currentProject.value.id);
+    drawerMode.value = "template-reverse-preview";
+  } catch (err) {
+    projectTemplateReverseSyncError.value = err instanceof Error ? err.message : String(err);
+    showToast(`反向同步预览失败：${projectTemplateReverseSyncError.value}`);
+  } finally {
+    projectTemplateSyncing.value = false;
+  }
+}
+
 function openRouteDrawer(route: ModelRoute) {
   selectedRoute.value = route;
   proxyResult.value = null;
@@ -1174,17 +1266,52 @@ async function rescanCurrentProject() {
 }
 
 async function syncCurrentProjectTemplates() {
-  if (!currentProject.value || projectTemplateSyncing.value) return;
+  await openProjectTemplateSyncPreview();
+}
+
+async function applyCurrentProjectTemplateSync() {
+  const project = currentProject.value;
+  const plan = projectTemplateSyncPreview.value;
+  if (!project || !plan || projectTemplateSyncing.value) return;
   projectTemplateSyncing.value = true;
+  projectTemplateSyncError.value = "";
   try {
-    const result = await syncProjectTemplates(currentProject.value.id);
+    const result = await applyProjectTemplateSync(project.id, plan.planId);
     projects.value = upsertProject(projects.value, result.project);
     projectConfigSets.value = {
       ...projectConfigSets.value,
       [result.project.id]: result.copies,
     };
     selectedProjectId.value = result.project.id;
-    showToast(`模板同步完成：覆盖 ${result.overwritten} 个，新增 ${result.created} 个，跳过 ${result.skipped} 个。`);
+    projectTemplateSyncPreview.value = null;
+    drawerMode.value = null;
+    showToast("同步完成：新增 " + result.created + "，更新 " + result.updated + "，删除旧模板 " + result.deleted + "，保留 " + result.preserved + "，跳过 " + result.skipped + "。");
+  } catch (err) {
+    projectTemplateSyncError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    projectTemplateSyncing.value = false;
+  }
+}
+
+async function applyCurrentProjectTemplateReverseSync() {
+  const project = currentProject.value;
+  const plan = projectTemplateReverseSyncPreview.value;
+  if (!project || !plan || projectTemplateSyncing.value || plan.promoted === 0) return;
+  projectTemplateSyncing.value = true;
+  projectTemplateReverseSyncError.value = "";
+  try {
+    const result = await applyProjectTemplateReverseSync(project.id, plan.planId);
+    projects.value = upsertProject(projects.value, result.project);
+    projectConfigSets.value = {
+      ...projectConfigSets.value,
+      [result.project.id]: result.copies,
+    };
+    selectedProjectId.value = result.project.id;
+    projectTemplateReverseSyncPreview.value = null;
+    drawerMode.value = null;
+    showToast(`已提交 ${result.promoted} 项到 Nexus 模板；${result.conflicts} 项冲突未覆盖。`);
+  } catch (err) {
+    projectTemplateReverseSyncError.value = err instanceof Error ? err.message : String(err);
   } finally {
     projectTemplateSyncing.value = false;
   }
@@ -2042,6 +2169,11 @@ onMounted(loadData);
                           <span>{{ knowledgeStageLabel(run.stage) }}{{ typeof run.progress === "number" ? ` ${run.progress}%` : "" }}</span>
                           <code>{{ run.targetRevision?.slice(0, 12) }}</code>
                           <small v-if="run.reason">{{ run.reason }}</small>
+                          <div v-if="run.status === 'failed' && run.error" class="knowledge-run-error" role="alert">
+                            <strong>失败于「{{ knowledgeStageLabel(run.stage) }}」{{ run.progress ? ` (${run.progress}%)` : "" }}</strong>
+                            <pre>{{ run.error }}</pre>
+                            <small v-if="run.kind === 'initialize'">已完成的领域已缓存，修复问题后再次点击初始化会从失败的领域继续。</small>
+                          </div>
                           <small>{{ formatShortDate(run.startedAt) }}</small>
                         </div>
                       </div>
@@ -2650,6 +2782,98 @@ requires_openai_auth = true</pre>
             </div>
           </div>
           <div class="drawer-footer"><button class="btn-primary" type="button" @click="showToast('同步预览不会自动覆盖项目副本。')">确认预览</button></div>
+        </template>
+
+        <template v-else-if="drawerMode === 'template-sync-preview' && projectTemplateSyncPreview">
+          <div class="drawer-header">
+            <div><div class="drawer-title">全量模板同步预览</div><div class="drawer-subtitle">{{ projectTemplateSyncPreview.projectName }} / Nexus Template Library → Project</div></div>
+            <button class="icon-btn" type="button" @click="closeDrawer">×</button>
+          </div>
+          <div class="template-sync-direction-switch" role="tablist" aria-label="模板同步方向">
+            <button class="btn-secondary is-selected" type="button" role="tab" aria-selected="true">Nexus → 项目</button>
+            <button class="btn-secondary" type="button" role="tab" aria-selected="false" :disabled="projectTemplateSyncing" @click="openProjectTemplateReverseSyncPreview">项目 → Nexus</button>
+          </div>
+          <div class="drawer-body template-sync-preview-body">
+            <div class="notice">
+              只删除与旧版 Nexus 模板内容完全一致的文件。项目自有文件和已修改的旧模板会保留；应用前会再次核对预览期间的文件变化。
+              <div class="template-sync-version">清单格式 v{{ projectTemplateSyncPreview.manifestSchemaVersion }} · Nexus 修订 {{ projectTemplateSyncPreview.templateRevision.slice(7, 19) }}</div>
+              <div class="template-sync-version">上次同步：{{ projectTemplateSyncPreview.lastSyncedAt || '尚未同步' }}</div>
+            </div>
+            <div v-if="projectTemplateSyncError" class="error-text" role="alert">{{ projectTemplateSyncError }}</div>
+            <div class="template-sync-summary">
+              <div class="sync-summary-card"><div class="sync-summary-head">新增</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.created }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">更新</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.updated }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">删除旧模板</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.deleted }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">一致</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.unchanged }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">保留</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.preserved }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">跳过</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.skipped }}</div></div>
+            </div>
+            <div v-if="projectTemplateSyncPreview.files.length === 0" class="empty-inline">当前没有模板文件需要处理。</div>
+            <div v-else class="template-sync-file-list">
+              <article v-for="file in projectTemplateSyncPreview.files" :key="`${file.action}:${file.path}`" class="template-sync-file">
+                <div class="template-sync-file-head">
+                  <strong class="mono template-sync-file-path">{{ file.path }}</strong>
+                  <span class="chip" :class="`chip-${templateSyncActionTone(file.action)}`">{{ templateSyncActionLabel(file.action) }}</span>
+                </div>
+                <p>{{ file.reason }}</p>
+                <small v-if="file.targetHash || file.templateHash" class="dim mono">
+                  <span v-if="file.targetHash">project {{ file.targetHash.slice(0, 12) }}</span>
+                  <span v-if="file.targetHash && file.templateHash"> · </span>
+                  <span v-if="file.templateHash">Nexus {{ file.templateHash.slice(0, 12) }}</span>
+                </small>
+              </article>
+            </div>
+          </div>
+          <div class="drawer-footer">
+            <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="closeDrawer">取消</button>
+            <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="openProjectTemplateSyncPreview">刷新预览</button>
+            <button class="btn-primary" type="button" :disabled="projectTemplateSyncing" @click="applyCurrentProjectTemplateSync">{{ projectTemplateSyncing ? "正在应用..." : "确认应用预览" }}</button>
+          </div>
+        </template>
+
+        <template v-else-if="drawerMode === 'template-reverse-preview' && projectTemplateReverseSyncPreview">
+          <div class="drawer-header">
+            <div><div class="drawer-title">提交项目改进到 Nexus</div><div class="drawer-subtitle">{{ projectTemplateReverseSyncPreview.projectName }} / Project → Nexus Template Library</div></div>
+            <button class="icon-btn" type="button" @click="closeDrawer">×</button>
+          </div>
+          <div class="template-sync-direction-switch" role="tablist" aria-label="模板同步方向">
+            <button class="btn-secondary" type="button" role="tab" aria-selected="false" :disabled="projectTemplateSyncing" @click="openProjectTemplateSyncPreview">Nexus → 项目</button>
+            <button class="btn-secondary is-selected" type="button" role="tab" aria-selected="true">项目 → Nexus</button>
+          </div>
+          <div class="drawer-body template-sync-preview-body">
+            <div class="notice">
+              只检查已纳入 Nexus 管理清单的文件。项目新增配置不会提交；如果项目与 Nexus 都改过同一文件，会标记冲突并跳过，不会互相覆盖。
+              <div class="template-sync-version">清单格式 v{{ projectTemplateReverseSyncPreview.manifestSchemaVersion }} · Nexus 修订 {{ projectTemplateReverseSyncPreview.templateRevision.slice(7, 19) }}</div>
+              <div class="template-sync-version">上次同步：{{ projectTemplateReverseSyncPreview.lastSyncedAt || '尚未同步' }}</div>
+            </div>
+            <div v-if="projectTemplateReverseSyncError" class="error-text" role="alert">{{ projectTemplateReverseSyncError }}</div>
+            <div class="template-sync-summary">
+              <div class="sync-summary-card"><div class="sync-summary-head">可提交</div><div class="sync-summary-count">{{ projectTemplateReverseSyncPreview.promoted }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">冲突</div><div class="sync-summary-count">{{ projectTemplateReverseSyncPreview.conflicts }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">无需提交</div><div class="sync-summary-count">{{ projectTemplateReverseSyncPreview.unchanged }}</div></div>
+              <div class="sync-summary-card"><div class="sync-summary-head">跳过</div><div class="sync-summary-count">{{ projectTemplateReverseSyncPreview.skipped }}</div></div>
+            </div>
+            <div v-if="projectTemplateReverseSyncPreview.files.length === 0" class="empty-inline">尚无已同步的 Nexus 模板文件可反向提交。先执行一次“同步 Nexus 模板”建立管理清单。</div>
+            <div v-else class="template-sync-file-list">
+              <article v-for="file in projectTemplateReverseSyncPreview.files" :key="`${file.action}:${file.path}`" class="template-sync-file">
+                <div class="template-sync-file-head">
+                  <strong class="mono template-sync-file-path">{{ file.path }}</strong>
+                  <span class="chip" :class="`chip-${templateReverseSyncActionTone(file.action)}`">{{ templateReverseSyncActionLabel(file.action) }}</span>
+                </div>
+                <p>{{ file.reason }}</p>
+                <small v-if="file.baseHash || file.projectHash || file.nexusHash" class="dim mono">
+                  <span v-if="file.baseHash">基线 {{ file.baseHash.slice(0, 12) }}</span>
+                  <span v-if="file.projectHash"> · 项目 {{ file.projectHash.slice(0, 12) }}</span>
+                  <span v-if="file.nexusHash"> · Nexus {{ file.nexusHash.slice(0, 12) }}</span>
+                </small>
+              </article>
+            </div>
+          </div>
+          <div class="drawer-footer">
+            <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="closeDrawer">取消</button>
+            <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="openProjectTemplateReverseSyncPreview">刷新预览</button>
+            <button class="btn-primary" type="button" :disabled="projectTemplateSyncing || projectTemplateReverseSyncPreview.promoted === 0" @click="applyCurrentProjectTemplateReverseSync">{{ projectTemplateSyncing ? "正在提交..." : `提交 ${projectTemplateReverseSyncPreview.promoted} 项到 Nexus` }}</button>
+          </div>
         </template>
 
         <template v-else-if="drawerMode === 'infrastructure' && selectedInfrastructure">

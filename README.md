@@ -223,7 +223,7 @@ GET  /proxy/codex/v1/models
 项目知识同步使用以下职责边界：
 
 - `CodeGraph`：当前代码事实、调用关系和影响分析接口；
-- `OpenWiki 0.2.0`：在 Nexus 创建的隔离 Git 快照中生成 Markdown；
+- `OpenWiki 0.3.3`：在 Nexus 创建的隔离 Git 快照中生成 Markdown；
 - `Nexus`：扫描策略、规范化、校验、Proposal 审核、应用和检索；
 - `KnowledgeBase/Setting.yaml`：项目团队提交到 Git 的扫描与维护策略；
 - `KnowledgeBase/project/**`：审核通过后提交到项目 Git 的稳定知识。
@@ -231,7 +231,7 @@ GET  /proxy/codex/v1/models
 安装固定版本的 OpenWiki：
 
 ```powershell
-npm install --global openwiki@0.2.0
+npm install --global openwiki@0.3.3
 openwiki --help
 ```
 
