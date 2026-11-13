@@ -142,6 +142,9 @@ func (o *OpenWiki) compileByDomain(ctx context.Context, input CompileInput, work
 	if err := removeStrayDomains(workspace.RepositoryRoot, plan); err != nil {
 		return GeneratedBundle{}, err
 	}
+	if err := dedupeDomainAliases(workspace.RepositoryRoot, plan); err != nil {
+		return GeneratedBundle{}, err
+	}
 	files, warnings, err := ReadAndNormalizeOpenWiki(workspace.RepositoryRoot, input.KnowledgeRoot)
 	if err != nil {
 		return GeneratedBundle{}, err

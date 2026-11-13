@@ -329,3 +329,42 @@ func assertInitializationAction(t *testing.T, preview TemplateInitializationPrev
 	}
 	t.Fatalf("missing initialization entry %s", relativePath)
 }
+
+func TestPreviewTemplateInitializationIncludesCodingRulesByProjectType(t *testing.T) {
+	cases := []struct {
+		projectType string
+		specific    string
+	}{
+		{TemplateProjectTypeGo, ".claude/rules/go-coding.md"},
+		{TemplateProjectTypeUnity, ".claude/rules/unity-coding.md"},
+		{TemplateProjectTypeDotNet, ".claude/rules/dotnet-coding.md"},
+	}
+	allSpecific := []string{
+		".claude/rules/go-coding.md",
+		".claude/rules/unity-coding.md",
+		".claude/rules/dotnet-coding.md",
+	}
+	for _, tc := range cases {
+		t.Run(tc.projectType, func(t *testing.T) {
+			preview, err := PreviewTemplateInitialization(TemplateInitializationInput{
+				TargetPath:  t.TempDir(),
+				ProjectType: tc.projectType,
+			})
+			if err != nil {
+				t.Fatalf("preview template initialization: %v", err)
+			}
+			planned := map[string]bool{}
+			for _, write := range preview.Writes {
+				planned[write.RelativePath] = true
+			}
+			if !planned[".claude/rules/coding.md"] {
+				t.Fatalf("shared coding rule must be initialized for every project type")
+			}
+			for _, path := range allSpecific {
+				if want := path == tc.specific; planned[path] != want {
+					t.Fatalf("%s planned=%v, want %v", path, planned[path], want)
+				}
+			}
+		})
+	}
+}

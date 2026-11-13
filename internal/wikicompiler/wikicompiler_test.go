@@ -940,3 +940,31 @@ func TestRemoveStrayRootEntriesKeepsOnlyDomainsAndControlFiles(t *testing.T) {
 }
 
 func init() { openWikiStartGap = 0 }
+
+func TestDedupeDomainAliasesKeepsSingleOwner(t *testing.T) {
+	root := t.TempDir()
+	write := func(slug, aliasesZh, aliasesEn, body string) {
+		dir := filepath.Join(root, "openwiki", "domains", slug)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		page := "---\ntype: Domain\nrouting:\n  aliases:\n    zh: [" + aliasesZh + "]\n    en: [" + aliasesEn + "]\n---\n" + body + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "domain.md"), []byte(page), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("events", "事件上报, 图片审核", "EventReporter, PhotoCheck", "事件上报 once. 图片审核 once.")
+	write("moderation", "图片审核, 审核请求", "PhotoCheck, PhotoPass", "图片审核 图片审核 PhotoCheck PhotoCheck PhotoCheck")
+	plan := domainPlan{Domains: []plannedDomain{{Slug: "events"}, {Slug: "moderation"}}}
+	if err := dedupeDomainAliases(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	events, _ := os.ReadFile(filepath.Join(root, "openwiki", "domains", "events", "domain.md"))
+	moderation, _ := os.ReadFile(filepath.Join(root, "openwiki", "domains", "moderation", "domain.md"))
+	if strings.Contains(string(events), "图片审核,") || strings.Contains(string(events), "PhotoCheck]") || !strings.Contains(string(events), "zh: [事件上报]") || !strings.Contains(string(events), "en: [EventReporter]") {
+		t.Fatalf("events aliases not deduped:\n%s", events)
+	}
+	if !strings.Contains(string(moderation), "zh: [图片审核, 审核请求]") || !strings.Contains(string(moderation), "en: [PhotoCheck, PhotoPass]") {
+		t.Fatalf("owner lost aliases:\n%s", moderation)
+	}
+}

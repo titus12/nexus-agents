@@ -44,15 +44,3 @@ dotnet test <solution-or-project> --no-build
 Use a test filter only when it targets the changed behavior and does not hide
 related failures. Report commands that actually ran, their exit status, and any
 unverified path.
-
-## Public API Documentation
-
-For externally callable .NET APIs, add concise Chinese XML documentation:
-
-- Document all `public` and `protected` types and members intended for callers.
-- Use `<summary>` for the purpose; add `<param>`, `<returns>`, and
-  `<exception>` when they clarify caller behavior.
-- Use `<remarks>` for important constraints such as synchronous blocking,
-  latency risk, thread affinity, lifecycle requirements, or side effects.
-- Keep comments accurate and concise; do not restate an obvious identifier or
-  expose implementation-only detail.

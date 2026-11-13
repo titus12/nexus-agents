@@ -35,7 +35,7 @@ Read the authoritative source instead of copying its content into this file.
 - Define Codex roles only in `.codex/agents/`.
 - Do not duplicate role prompts, model choices, or long task procedures here.
 - Use subagents, parallel execution, or delegation only when the user explicitly requests it.
-- Codex does not auto-load `.claude/rules/`. The main session must read the rule files that apply to the task by explicit path before changing code (for example `.claude/rules/go-coding.md` for Go, `.claude/rules/test-driven-change.md` for any code change); a role, if the project defines one, does the same.
+- Codex does not auto-load `.claude/rules/`. The main session must read the rule files that apply to the task by explicit path before changing code (for example `.claude/rules/coding.md` plus the language file (`go-coding.md`, `unity-coding.md`, or `dotnet-coding.md`) for code changes, `.claude/rules/test-driven-change.md` for any code change); a role, if the project defines one, does the same.
 - The template library ships no role agents; roles are project-private and live in `.codex/agents/`.
 - Keep model-routing and provider configuration outside project-local role documentation unless the project explicitly owns that configuration.
 

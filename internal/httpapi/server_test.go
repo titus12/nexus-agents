@@ -456,9 +456,9 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 	}
 	getJSON(t, server, "/api/templates/rules", &rules)
 	assertTemplateIDs(t, "rules", rules, []string{
-		"01-communication", "02-safety", "go-coding", "knowledge-retrieval", "project-agents",
-		"unity-01-project-model", "unity-id-bugfix-safety", "unity-id-logic-mod-safety", "unity-id-ui-safety",
-		"dotnet-01-project-model", "dotnet-02-runtime-safety", "dotnet-03-library-compatibility",
+		"01-communication", "02-safety", "coding", "go-coding", "knowledge-retrieval", "project-agents", "test-driven-change",
+		"unity-01-project-model", "unity-id-bugfix-safety", "unity-id-logic-mod-safety", "unity-id-ui-safety", "unity-coding",
+		"dotnet-01-project-model", "dotnet-02-runtime-safety", "dotnet-03-library-compatibility", "dotnet-coding",
 	})
 	for _, rule := range rules {
 		displayName := strings.TrimSuffix(filepath.Base(rule.SourcePaths[0]), ".md")

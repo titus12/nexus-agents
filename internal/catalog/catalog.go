@@ -1677,9 +1677,15 @@ func btdRuleTemplates() []TemplateItem {
 		},
 		{
 			id:        "go-coding",
-			summary:   "Go 编码与测试规范，覆盖代码质量、错误与日志、并发、性能、生成文件和 Go 测试技术。",
+			summary:   "Go 编码与测试规范，覆盖代码质量、错误处理、Go 注释与日志、并发、性能、生成文件和 Go 测试技术。",
 			content:   "先找现有实现；错误带上下文且不得忽略；goroutine 必须有退出路径；热路径关注分配与循环；测试用表驱动并只验证真实运行过的命令。",
 			updatedAt: "2026-11-07 12:00",
+		},
+		{
+			id:        "coding",
+			summary:   "Language-neutral comment and logging principles shared by every project type.",
+			content:   "Comment public contracts and non-obvious internal behavior in at most three lines; log with the project logger using clear levels, identifiers, and no secrets.",
+			updatedAt: "2026-11-13 12:00",
 		},
 		{
 			id:        "knowledge-retrieval",
@@ -1716,6 +1722,18 @@ func btdRuleTemplates() []TemplateItem {
 			summary:   "Unity UI safety rule for UGUI, TMP, input locks, adaptation, and interaction risks.",
 			content:   "Reuse existing UI patterns and verify open, close, repeat open, input-lock release, Safe Area, anchors, overflow, and list bounds.",
 			updatedAt: "2026-06-23 19:44",
+		},
+		{
+			id:        "unity-coding",
+			summary:   "Unity C# XML documentation and logging rule layered on the shared coding rule.",
+			content:   "Single-line summary XML docs; note main-thread and lifecycle constraints; no per-frame logs above Debug.",
+			updatedAt: "2026-11-13 12:00",
+		},
+		{
+			id:        "dotnet-coding",
+			summary:   ".NET XML documentation and structured logging rule layered on the shared coding rule.",
+			content:   "Single-line summary XML docs; ILogger message templates; pass exceptions as arguments; guard hot-path logging.",
+			updatedAt: "2026-11-13 12:00",
 		},
 		{
 			id:        "dotnet-01-project-model",
