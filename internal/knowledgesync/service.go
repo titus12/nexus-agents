@@ -24,6 +24,19 @@ import (
 )
 
 var ErrProjectSyncBusy = errors.New("knowledge synchronization is already running for this project")
+var ErrOpenWikiBusy = errors.New("OpenWiki generation is already running")
+
+type OpenWikiBusyError struct {
+	ActiveProjectID string
+}
+
+func (e *OpenWikiBusyError) Error() string {
+	return fmt.Sprintf("OpenWiki generation is already running for project %s", e.ActiveProjectID)
+}
+
+func (e *OpenWikiBusyError) Is(target error) bool {
+	return target == ErrOpenWikiBusy
+}
 
 type ServiceOptions struct {
 	Store          *StateStore
@@ -37,16 +50,24 @@ type ServiceOptions struct {
 }
 
 type Service struct {
-	store          *StateStore
-	git            GitRunner
-	compiler       wikicompiler.Provider
-	discovery      DiscoveryClient
-	codeGraph      CodeGraphClient
-	external       ExternalSourceClient
-	exportRoot     func(projectID string) string
-	knowledgeGraph knowledgegraph.SyncCoordinator
-	mu             sync.Mutex
-	running        map[string]bool
+	store                 *StateStore
+	git                   GitRunner
+	compiler              wikicompiler.Provider
+	discovery             DiscoveryClient
+	codeGraph             CodeGraphClient
+	external              ExternalSourceClient
+	exportRoot            func(projectID string) string
+	knowledgeGraph        knowledgegraph.SyncCoordinator
+	mu                    sync.Mutex
+	running               map[string]bool
+	openWikiProjectID     string
+	activeInitializations map[string]*activeInitialization
+}
+
+type activeInitialization struct {
+	cancel   context.CancelFunc
+	done     chan struct{}
+	commitMu sync.Mutex
 }
 
 type ProjectRequest struct {
@@ -90,7 +111,8 @@ func NewService(options ServiceOptions) *Service {
 	return &Service{
 		store: options.Store, git: options.Git, compiler: options.Compiler,
 		discovery: options.Discovery, codeGraph: options.CodeGraph, external: options.External,
-		exportRoot: options.ExportRoot, knowledgeGraph: options.KnowledgeGraph, running: map[string]bool{},
+		exportRoot: options.ExportRoot, knowledgeGraph: options.KnowledgeGraph,
+		running: map[string]bool{}, activeInitializations: map[string]*activeInitialization{},
 	}
 }
 
@@ -305,7 +327,15 @@ func firstNonEmpty(values ...string) string {
 }
 
 func (s *Service) InitializePreview(ctx context.Context, request InitializeRequest) (SyncResult, error) {
-	return s.compilePreview(ctx, request, false)
+	runCtx, active, release, err := s.acquireInitialization(ctx, request.ProjectID)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	defer release()
+	if err := s.cancelOrphanedInitializations(request.ProjectID); err != nil {
+		return SyncResult{}, err
+	}
+	return s.compilePreviewWithLocks(runCtx, request, false, active)
 }
 
 func (s *Service) CheckAndEnrich(ctx context.Context, request InitializeRequest) (SyncResult, error) {
@@ -318,6 +348,18 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 		return SyncResult{}, err
 	}
 	defer release()
+	releaseOpenWiki, err := s.acquireOpenWiki(request.ProjectID)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	defer releaseOpenWiki()
+	return s.compilePreviewWithLocks(ctx, request, update, nil)
+}
+
+func (s *Service) compilePreviewWithLocks(ctx context.Context, request InitializeRequest, update bool, active *activeInitialization) (result SyncResult, returnErr error) {
+	if err := ctx.Err(); err != nil {
+		return SyncResult{}, err
+	}
 	if err := validateProjectRequest(request.ProjectRequest); err != nil {
 		return SyncResult{}, err
 	}
@@ -351,18 +393,43 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 	state.Status = StatusChecking
 	_ = s.store.SaveState(state)
 	s.recordRunStage(&run, StagePreparing, 2)
+	commitLocked := false
 	defer func() {
 		if returnErr != nil {
-			run.Status = "failed"
-			run.Error = boundedText(returnErr.Error(), 2000)
-			run.EndedAt = time.Now().Format(time.RFC3339)
-			s.recordRunStage(&run, StageFailed, run.Progress)
-			state.LastAttemptedCommit = firstNonEmpty(run.TargetRevision, state.LastAttemptedCommit)
-			state.LastError = run.Error
-			recordSyncFailure(&state)
-			_ = s.store.SaveRun(run)
-			_ = s.store.SaveState(state)
-			log.Printf("[knowledge-sync] compile project=%s run=%s kind=%s status=failed stage=%s duration_ms=%d failures=%d next_retry=%s error=%q", request.ProjectID, run.ID, run.Kind, run.Stage, time.Since(started).Milliseconds(), state.ConsecutiveFailures, state.NextRetryAt, run.Error)
+			cancelled := errors.Is(ctx.Err(), context.Canceled)
+			if cancelled {
+				run.Status = "cancelled"
+				run.ReasonCode = "cancelled"
+				run.Reason = "Initialization was replaced by a newer request."
+				run.Error = ""
+				run.EndedAt = time.Now().Format(time.RFC3339)
+				s.recordRunStage(&run, StageCancelled, run.Progress)
+				state.LastError = ""
+				if state.Status == StatusChecking {
+					if state.LastProcessedCommit == "" {
+						state.Status = StatusUninitialized
+					} else {
+						state.Status = StatusReady
+					}
+				}
+				_ = s.store.SaveRun(run)
+				_ = s.store.SaveState(state)
+				log.Printf("[knowledge-sync] compile project=%s run=%s kind=%s status=cancelled stage=%s duration_ms=%d", request.ProjectID, run.ID, run.Kind, run.Stage, time.Since(started).Milliseconds())
+			} else {
+				run.Status = "failed"
+				run.Error = boundedText(returnErr.Error(), 2000)
+				run.EndedAt = time.Now().Format(time.RFC3339)
+				s.recordRunStage(&run, StageFailed, run.Progress)
+				state.LastAttemptedCommit = firstNonEmpty(run.TargetRevision, state.LastAttemptedCommit)
+				state.LastError = run.Error
+				recordSyncFailure(&state)
+				_ = s.store.SaveRun(run)
+				_ = s.store.SaveState(state)
+				log.Printf("[knowledge-sync] compile project=%s run=%s kind=%s status=failed stage=%s duration_ms=%d failures=%d next_retry=%s error=%q", request.ProjectID, run.ID, run.Kind, run.Stage, time.Since(started).Milliseconds(), state.ConsecutiveFailures, state.NextRetryAt, run.Error)
+			}
+		}
+		if commitLocked {
+			active.commitMu.Unlock()
 		}
 	}()
 
@@ -627,6 +694,13 @@ func (s *Service) compilePreview(ctx context.Context, request InitializeRequest,
 	proposal.Automatic = request.Scheduled
 	proposal.Warnings = append(proposal.Warnings, generated.Warnings...)
 	proposal.Warnings = append(proposal.Warnings, run.Warnings...)
+	if active != nil {
+		active.commitMu.Lock()
+		commitLocked = true
+	}
+	if err := ctx.Err(); err != nil {
+		return SyncResult{}, err
+	}
 	if err := s.store.SaveProposal(proposal); err != nil {
 		return SyncResult{}, err
 	}
@@ -686,13 +760,18 @@ func (s *Service) checkUpdates(ctx context.Context, request ProjectRequest, sche
 	if err != nil {
 		return SyncResult{}, err
 	}
+	defer release()
+	releaseOpenWiki, err := s.acquireOpenWiki(request.ProjectID)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	defer releaseOpenWiki()
 	result, autoEnrich, err := s.checkUpdatesLocked(ctx, request, scheduled)
-	release()
 	if err != nil {
 		return SyncResult{}, err
 	}
 	if autoEnrich {
-		enriched, compileErr := s.compilePreview(ctx, InitializeRequest{ProjectRequest: request, Scheduled: scheduled}, true)
+		enriched, compileErr := s.compilePreviewWithLocks(ctx, InitializeRequest{ProjectRequest: request, Scheduled: scheduled}, true, nil)
 		if compileErr != nil {
 			return enriched, compileErr
 		}
@@ -702,6 +781,8 @@ func (s *Service) checkUpdates(ctx context.Context, request ProjectRequest, sche
 		}
 	}
 	if scheduled {
+		releaseOpenWiki()
+		release()
 		return s.applyScheduledProposal(ctx, request, result)
 	}
 	return result, nil
@@ -1427,10 +1508,146 @@ func (s *Service) acquire(projectID string) (func(), error) {
 		return nil, ErrProjectSyncBusy
 	}
 	s.running[projectID] = true
+	var once sync.Once
 	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			delete(s.running, projectID)
+			s.mu.Unlock()
+		})
+	}, nil
+}
+
+func (s *Service) acquireInitialization(ctx context.Context, projectID string) (context.Context, *activeInitialization, func(), error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, nil, nil, fmt.Errorf("project id is empty")
+	}
+	for {
 		s.mu.Lock()
-		delete(s.running, projectID)
+		if s.running == nil {
+			s.running = map[string]bool{}
+		}
+		if s.activeInitializations == nil {
+			s.activeInitializations = map[string]*activeInitialization{}
+		}
+		if s.running[projectID] {
+			active := s.activeInitializations[projectID]
+			if active == nil {
+				s.mu.Unlock()
+				return nil, nil, nil, ErrProjectSyncBusy
+			}
+			done := active.done
+			s.mu.Unlock()
+
+			active.commitMu.Lock()
+			active.cancel()
+			active.commitMu.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return nil, nil, nil, ctx.Err()
+			}
+		}
+		if s.openWikiProjectID != "" {
+			activeProjectID := s.openWikiProjectID
+			s.mu.Unlock()
+			return nil, nil, nil, &OpenWikiBusyError{ActiveProjectID: activeProjectID}
+		}
+
+		runCtx, cancel := context.WithCancel(ctx)
+		active := &activeInitialization{cancel: cancel, done: make(chan struct{})}
+		s.running[projectID] = true
+		s.activeInitializations[projectID] = active
+		s.openWikiProjectID = projectID
 		s.mu.Unlock()
+
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				cancel()
+				s.mu.Lock()
+				if s.activeInitializations[projectID] == active {
+					delete(s.activeInitializations, projectID)
+					delete(s.running, projectID)
+					if s.openWikiProjectID == projectID {
+						s.openWikiProjectID = ""
+					}
+				}
+				close(active.done)
+				s.mu.Unlock()
+			})
+		}
+		return runCtx, active, release, nil
+	}
+}
+
+func (s *Service) cancelOrphanedInitializations(projectID string) error {
+	runs, err := s.store.ListRuns(projectID)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Format(time.RFC3339)
+	cancelledAny := false
+	for _, run := range runs {
+		if run.Kind != "initialize" || run.Status != "running" {
+			continue
+		}
+		run.Status = "cancelled"
+		run.Stage = StageCancelled
+		run.StageMessage = ""
+		run.ReasonCode = "orphaned_initialization_replaced"
+		run.Reason = "A newer initialization replaced a run that was no longer active."
+		run.Error = ""
+		run.EndedAt = now
+		run.UpdatedAt = now
+		if err := s.store.SaveRun(run); err != nil {
+			return err
+		}
+		cancelledAny = true
+	}
+	if !cancelledAny {
+		return nil
+	}
+	state, err := s.store.LoadState(projectID)
+	if err != nil {
+		return err
+	}
+	if state.Status == StatusChecking {
+		if state.LastProcessedCommit == "" {
+			state.Status = StatusUninitialized
+		} else {
+			state.Status = StatusReady
+		}
+	}
+	state.LastError = ""
+	return s.store.SaveState(state)
+}
+
+func (s *Service) acquireOpenWiki(projectID string) (func(), error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project id is empty")
+	}
+	s.mu.Lock()
+	if s.openWikiProjectID != "" {
+		activeProjectID := s.openWikiProjectID
+		s.mu.Unlock()
+		return nil, &OpenWikiBusyError{ActiveProjectID: activeProjectID}
+	}
+	s.openWikiProjectID = projectID
+	s.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.openWikiProjectID == projectID {
+				s.openWikiProjectID = ""
+			}
+			s.mu.Unlock()
+		})
 	}, nil
 }
 

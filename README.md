@@ -8,6 +8,7 @@ Nexus Agents 是一个 AI 开发配置管理台。设计原型在 `design/` 目�
 
 ## 当前功能范围
 - `templates/` 目录下基于文件的 Rules、Skills 与 KnowledgeBase 框架模板（不内置角色 agent）
+- `skills/` 目录下的全局 Skills，可安装到 `~/.claude/skills` 与 `~/.codex/skills`
 - 内存模型 API 目录，在 loader/sync 引擎建设期间对外暴露当前模板库
 - 项目配置集：含来源追溯、本地版本、基础哈希、手动同步、解绑操作
 - Codex/Claude 模型路由表与路由解析
@@ -29,6 +30,20 @@ templates/
 ```
 
 语言相关规则使用 `go-`、`dotnet-`、`unity-` 文件名前缀，例如 `templates/.claude/rules/go-coding.md`，初始化时按项目类型选取。模板库不提供角色 agent，`.claude/agents/`、`.codex/agents/` 保持为空，需要时由项目自己定义。
+
+## Global Skills
+
+`skills/` 是全局 Skill 的源目录，与 `templates/`（项目模板）分开管理。控制台 **System → Global Skills** 会列出每个 Skill 在 `~/.claude/skills/<id>/` 和 `~/.codex/skills/<id>/` 的安装状态，并可安装、覆盖或卸载。安装记录保存在 `~/.nexus/user-skills.json`。
+
+```text
+skills/
+  requirements-doc/          # 需求文档
+  implementation-doc/        # 实施文档
+  implementation-review/     # 实施审查
+  multica-project-bind/      # MultiCA 话题主项目绑定
+```
+
+Global Skills 会扫描 `skills/` 下所有包含 `SKILL.md` 的目录，`multica-project-bind` 与另外三个 Skill 一样由 Nexus 记录安装状态并安装到 `~/.claude/skills` 与 `~/.codex/skills`。全局 Skill 不会随项目模板同步到目标项目。
 
 ## 构建前端资源
 Go 服务嵌入了 `web/dist`，前端代码修改后需重新构建：

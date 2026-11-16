@@ -509,6 +509,25 @@ export type InfrastructureItem = {
   output?: string;
 };
 
+export type UserSkillTarget = {
+  id: "claude" | "codex" | string;
+  label: string;
+  path: string;
+  status: "installed" | "outdated" | "modified" | "unmanaged" | "not_installed" | string;
+  managed: boolean;
+  installedAt?: string;
+};
+
+export type UserSkillItem = {
+  id: string;
+  name: string;
+  description: string;
+  sourcePath: string;
+  fileCount: number;
+  sourceHash: string;
+  targets: UserSkillTarget[];
+};
+
 export type KnowledgeScanRule = {
   pattern: string;
   action: "include" | "exclude";

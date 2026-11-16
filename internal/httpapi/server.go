@@ -93,6 +93,7 @@ type projectTemplateReverseSyncApplyInput struct {
 type Server struct {
 	store                           *catalog.Store
 	infrastructure                  *catalog.InfrastructureService
+	userSkills                      *catalog.UserSkillService
 	codexRouter                     *codexrouter.Service
 	localDirectoryPicker            LocalDirectoryPicker
 	knowledgeSync                   *knowledgesync.Service
@@ -149,8 +150,19 @@ type knowledgeShadowSearchInput struct {
 }
 
 func newServerWithKnowledgeSyncOptions(store *catalog.Store, infrastructure *catalog.InfrastructureService, router *codexrouter.Service, picker LocalDirectoryPicker, knowledgeSync *knowledgesync.Service) http.Handler {
+	return newServerWithStack(store, infrastructure, router, picker, knowledgeSync, nil)
+}
+
+func NewServerWithUserSkillService(userSkills *catalog.UserSkillService) http.Handler {
+	return newServerWithStack(catalog.NewStore(), nil, nil, nil, nil, userSkills)
+}
+
+func newServerWithStack(store *catalog.Store, infrastructure *catalog.InfrastructureService, router *codexrouter.Service, picker LocalDirectoryPicker, knowledgeSync *knowledgesync.Service, userSkills *catalog.UserSkillService) http.Handler {
 	if infrastructure == nil {
 		infrastructure = catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{})
+	}
+	if userSkills == nil {
+		userSkills = catalog.NewUserSkillService(catalog.UserSkillServiceOptions{})
 	}
 	if router == nil {
 		router = codexrouter.NewService(codexrouter.DefaultConfig())
@@ -167,6 +179,7 @@ func newServerWithKnowledgeSyncOptions(store *catalog.Store, infrastructure *cat
 	server := &Server{
 		store:                           store,
 		infrastructure:                  infrastructure,
+		userSkills:                      userSkills,
 		codexRouter:                     router,
 		localDirectoryPicker:            picker,
 		knowledgeSync:                   knowledgeSync,
@@ -208,6 +221,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/infrastructure/catalog", s.handleInfrastructureCatalog)
 	s.mux.HandleFunc("/api/infrastructure", s.handleInfrastructure)
 	s.mux.HandleFunc("/api/infrastructure/", s.handleInfrastructurePath)
+	s.mux.HandleFunc("/api/user-skills", s.handleUserSkills)
+	s.mux.HandleFunc("/api/user-skills/", s.handleUserSkillPath)
 	s.mux.HandleFunc("/api/local-directories", s.handleLocalDirectories)
 	s.mux.HandleFunc("/api/local-directory-picker", s.handleLocalDirectoryPicker)
 	s.mux.HandleFunc("/api/debug/codex-model-probe", s.handleCodexModelProbe)
@@ -304,6 +319,53 @@ func (s *Server) handleInfrastructurePath(w http.ResponseWriter, r *http.Request
 		item, ok, err = s.infrastructure.Install(parts[0])
 	case "update":
 		item, ok, err = s.infrastructure.Update(parts[0])
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleUserSkills(w http.ResponseWriter, r *http.Request) {
+	if !allowMethods(w, r, http.MethodGet) {
+		return
+	}
+	items, err := s.userSkills.Items()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleUserSkillPath(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/user-skills/"), "/"), "/")
+	if len(parts) != 2 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if !allowMethods(w, r, http.MethodPost) {
+		return
+	}
+
+	var (
+		item catalog.UserSkillItem
+		ok   bool
+		err  error
+	)
+	switch parts[1] {
+	case "install":
+		item, ok, err = s.userSkills.Install(parts[0])
+	case "uninstall":
+		item, ok, err = s.userSkills.Uninstall(parts[0])
 	default:
 		http.NotFound(w, r)
 		return
@@ -1806,6 +1868,17 @@ func decodeOptionalLimitedRequest(w http.ResponseWriter, r *http.Request, target
 
 func writeKnowledgeSyncError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, knowledgesync.ErrOpenWikiBusy):
+		var busyErr *knowledgesync.OpenWikiBusyError
+		if errors.As(err, &busyErr) {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"code":      "openwiki_busy",
+				"projectId": busyErr.ActiveProjectID,
+				"message":   "OpenWiki generation is already running",
+			})
+			return
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, knowledgesync.ErrProjectSyncBusy):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, knowledgesync.ErrProfileNotFound):

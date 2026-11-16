@@ -179,9 +179,9 @@ func TestBootstrapEndpoint(t *testing.T) {
 	server := newIsolatedServer(t)
 	var body struct {
 		TemplateLibrary struct {
-			Agents    []struct{ ID string } `json:"agents"`
-			Rules     []struct{ ID string } `json:"rules"`
-			Skills    []struct{ ID string } `json:"skills"`
+			Agents []struct{ ID string } `json:"agents"`
+			Rules  []struct{ ID string } `json:"rules"`
+			Skills []struct{ ID string } `json:"skills"`
 		} `json:"templateLibrary"`
 		Projects          []struct{ ID string }            `json:"projects"`
 		ProjectConfigSets map[string][]catalog.ProjectCopy `json:"projectConfigSets"`
@@ -429,8 +429,7 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 		ClaudeSource    string   `json:"claudeSource"`
 	}
 	getJSON(t, server, "/api/templates/agents", &agents)
-	assertTemplateIDs(t, "agents", agents, []string{
-	})
+	assertTemplateIDs(t, "agents", agents, []string{})
 	for _, agent := range agents {
 		displayName := "go-" + agent.ID
 		if agent.Name != displayName || agent.Slug != displayName {
@@ -846,7 +845,7 @@ func TestModelRouteEndpoint(t *testing.T) {
 		"gpt-5.6-sol":       "gpt-5.6-sol",
 		"gpt-5.6-terra":     "gpt-5.6-terra",
 		"gpt-5.6-luna":      "gpt-5.6-luna",
-		"gpt-6-luna":           "gpt-6-luna",
+		"gpt-6-luna":        "gpt-6-luna",
 		"gpt-5.4":           "gpt-5.4",
 		"gpt-5.4-mini":      "gpt-5.4-mini",
 		"deepseek-v4-pro":   "deepseek-v4-pro",
@@ -1642,4 +1641,44 @@ func hasTemplateMarkdownPath(values []string, prefix string) bool {
 		}
 	}
 	return false
+}
+
+func TestUserSkillEndpointsInstallAndUninstall(t *testing.T) {
+	skillsRoot := t.TempDir()
+	home := t.TempDir()
+	writeHTTPTestFile(t, skillsRoot, "demo/SKILL.md", "---\nname: demo\ndescription: Demo user skill\n---\n# Demo\n")
+	service := catalog.NewUserSkillService(catalog.UserSkillServiceOptions{SkillsRoot: skillsRoot, HomeDir: home})
+	server := NewServerWithUserSkillService(service)
+
+	var items []catalog.UserSkillItem
+	getJSON(t, server, "/api/user-skills", &items)
+	if len(items) != 1 || items[0].ID != "demo" {
+		t.Fatalf("unexpected user skill list: %#v", items)
+	}
+
+	response := requestJSON(t, server, http.MethodPost, "/api/user-skills/demo/install", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("install user skill: expected status 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var installed catalog.UserSkillItem
+	decodeJSON(t, response, &installed)
+	for _, target := range installed.Targets {
+		if target.Status != "installed" {
+			t.Fatalf("expected target %s installed, got %q", target.ID, target.Status)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("expected claude copy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("expected codex copy: %v", err)
+	}
+
+	response = requestJSON(t, server, http.MethodPost, "/api/user-skills/demo/uninstall", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("uninstall user skill: expected status 200, got %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "demo")); !os.IsNotExist(err) {
+		t.Fatalf("expected claude copy removed, got %v", err)
+	}
 }

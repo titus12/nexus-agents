@@ -20,8 +20,10 @@ Allow only one OpenWiki-backed generation operation at a time per Nexus service
 process. The operation owns the lock from admission through compilation and
 Proposal creation, and releases it on every return path. Keep the existing
 per-project guard as well. Initialization, check-and-enrich, and any update
-check that proceeds to OpenWiki generation use this gate. Adopting an existing
-KB does not invoke OpenWiki and does not use the gate.
+check that could proceed to OpenWiki generation reserve this gate before the
+update check begins, so competing requests have a clear first owner even when
+the check determines that no generation is needed. Adopting an existing KB
+does not invoke OpenWiki and does not use the gate.
 
 When another project requests a gated operation, return HTTP 409 with the
 active project ID. The frontend resolves that ID to the project name and tells
@@ -41,7 +43,11 @@ whose project ID no longer matches the selected project.
   project-scoped cache.
 - Generated content remains a pending Proposal saved under its owning project;
   it is not applied to the project's KnowledgeBase until reviewed and applied.
-- A same-project duplicate remains rejected by the existing project guard.
+- A same-project repeated `initialize` request cancels and waits for the prior
+  initialization, records it as cancelled, then starts the replacement. Other
+  same-project Knowledge operations continue to use the existing busy guard.
+- Persisted `running` initialization records without a live in-process owner
+  are marked cancelled before a replacement starts.
 - A different-project request is rejected by the global OpenWiki gate and
   identifies the current owner.
 - The lock is process-local. Coordination between multiple Nexus service
@@ -54,6 +60,12 @@ whose project ID no longer matches the selected project.
 - Starting a gated operation from B while A owns the lock reports that A is
   running and does not invoke OpenWiki for B.
 - Returning to A shows A's current run state and progress.
+- Starting initialization again for A cancels the previous A initialization;
+  at most one A initialization is `running` at any time.
+- Starting initialization for A while A is running `enrich`, `check`, or
+  another non-initialization operation remains busy and does not cancel it.
+- A persisted orphaned A initialization is marked cancelled when a new A
+  initialization starts.
 - Once A finishes or fails, B can start a gated operation.
 - Adopting an existing KB remains available while OpenWiki generation is
   active.

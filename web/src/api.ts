@@ -44,7 +44,20 @@ import type {
   TemplateInitializationResult,
   TemplateItem,
   TemplateKind,
+  UserSkillItem,
 } from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly projectId?: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -56,7 +69,27 @@ async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!response.ok) {
-    const message = (await response.text()).trim();
+    const body = await response.text();
+    const contentType = response.headers.get("Content-Type") ?? "";
+    if (contentType.includes("application/json")) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(body);
+      } catch {
+        payload = undefined;
+      }
+      if (payload && typeof payload === "object") {
+        const errorBody = payload as { message?: unknown; code?: unknown; projectId?: unknown };
+        const message = typeof errorBody.message === "string" ? errorBody.message : `${path} returned ${response.status}`;
+        throw new ApiError(
+          message,
+          response.status,
+          typeof errorBody.code === "string" ? errorBody.code : undefined,
+          typeof errorBody.projectId === "string" ? errorBody.projectId : undefined,
+        );
+      }
+    }
+    const message = body.trim();
     throw new Error(message || `${path} returned ${response.status}`);
   }
   if (response.status === 204) {
@@ -414,6 +447,22 @@ export function installInfrastructure(id: string): Promise<InfrastructureItem> {
 
 export function updateInfrastructure(id: string): Promise<InfrastructureItem> {
   return fetchJSON<InfrastructureItem>(`/api/infrastructure/${encodeURIComponent(id)}/update`, {
+    method: "POST",
+  });
+}
+
+export function fetchUserSkills(): Promise<UserSkillItem[]> {
+  return fetchJSON<UserSkillItem[]>("/api/user-skills");
+}
+
+export function installUserSkill(id: string): Promise<UserSkillItem> {
+  return fetchJSON<UserSkillItem>(`/api/user-skills/${encodeURIComponent(id)}/install`, {
+    method: "POST",
+  });
+}
+
+export function uninstallUserSkill(id: string): Promise<UserSkillItem> {
+  return fetchJSON<UserSkillItem>(`/api/user-skills/${encodeURIComponent(id)}/uninstall`, {
     method: "POST",
   });
 }

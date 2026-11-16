@@ -38,6 +38,7 @@ const (
 	StageValidatingProposal       SyncStage = "validating_proposal"
 	StageGeneratingProposal       SyncStage = "generating_proposal"
 	StageCompleted                SyncStage = "completed"
+	StageCancelled                SyncStage = "cancelled"
 	StageFailed                   SyncStage = "failed"
 )
 

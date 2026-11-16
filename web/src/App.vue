@@ -2,6 +2,7 @@
 import { computed, defineComponent, h, onMounted, ref, type PropType, type VNode } from "vue";
 import { NDataTable } from "naive-ui";
 import {
+  ApiError,
   addProjectCopyFromTemplate,
   applyTemplateInitialization,
   applyKnowledgeProposal,
@@ -14,6 +15,9 @@ import {
   fetchInfrastructure,
   fetchInfrastructureCatalog,
   fetchKnowledgeProposals,
+  fetchUserSkills,
+  installUserSkill,
+  uninstallUserSkill,
   fetchKnowledgeSyncProfile,
   fetchKnowledgeSyncRuns,
   fetchKnowledgeSyncStatus,
@@ -84,6 +88,7 @@ import type {
   TemplateItem,
   TemplateKind,
   TemplateLibrary,
+  UserSkillItem,
 } from "./types";
 
 type Page =
@@ -91,6 +96,7 @@ type Page =
   | "agents"
   | "rules"
   | "skills"
+  | "user-skills"
   | "infrastructure"
   | "model-routes"
   | "project-detail"
@@ -236,17 +242,30 @@ const selectedKnowledgePath = ref("");
 const knowledgeSearch = ref("");
 const activeKnowledgeView = ref<"docs" | "sync" | "check" | "routing" | "maintenance" | "source">("docs");
 const knowledgeBusy = ref(false);
-const knowledgeOperation = ref<"adopt" | "enrich" | "initialize" | "check" | "auto-enrich" | null>(null);
+type KnowledgeOperationKind = "adopt" | "enrich" | "initialize" | "check" | "auto-enrich";
+type KnowledgeOperationState = {
+  operation: KnowledgeOperationKind;
+  usesOpenWiki: boolean;
+  startedAt: number;
+  elapsedSeconds: number;
+  progressRun: KnowledgeSyncRun | null;
+  graphRebuildInProgress: boolean;
+};
+const knowledgeOperationsByProject = ref<Record<string, KnowledgeOperationState>>({});
+const currentKnowledgeOperation = computed(() => {
+  const projectId = currentProject.value?.id;
+  return projectId ? knowledgeOperationsByProject.value[projectId] ?? null : null;
+});
 const knowledgeError = ref("");
 const knowledgeSyncProfile = ref<KnowledgeSyncProfile | null>(null);
 const knowledgeSyncProfileExists = ref(false);
 const knowledgeSyncStatus = ref<KnowledgeSyncState | null>(null);
 const knowledgeDiscovery = ref<KnowledgeDiscoveryResponse | null>(null);
 const knowledgeSyncRuns = ref<KnowledgeSyncRun[]>([]);
-const knowledgeProgressRun = ref<KnowledgeSyncRun | null>(null);
-const knowledgeOperationStartedAt = ref(0);
-const knowledgeOperationElapsedSeconds = ref(0);
-const knowledgeGraphRebuildInProgress = ref(false);
+const projectHasRunningInitialization = computed(() =>
+  currentKnowledgeOperation.value?.operation === "initialize"
+  || knowledgeSyncRuns.value.some((run) => run.kind === "initialize" && run.status === "running"),
+);
 const knowledgeProposals = ref<KnowledgeProposal[]>([]);
 const selectedKnowledgeProposal = ref<KnowledgeProposal | null>(null);
 const selectedKnowledgeProposalPaths = ref<string[]>([]);
@@ -258,6 +277,8 @@ const routeSaveFeedback = ref("");
 const selectedInfrastructure = ref<InfrastructureItem | null>(null);
 const infrastructureBusy = ref(false);
 const infrastructureFeedback = ref("");
+const userSkills = ref<UserSkillItem[]>([]);
+const userSkillBusyId = ref("");
 const importForm = ref<ProjectInput>({
   name: "",
   path: "",
@@ -345,6 +366,7 @@ const breadcrumb = computed(() => {
     return ["Projects", currentProject.value.name, leaf];
   }
   if (activePage.value === "infrastructure") return ["System", "Infrastructure"];
+  if (activePage.value === "user-skills") return ["System", "Global Skills"];
   if (activePage.value === "model-routes") return ["System", "Model Proxy"];
   if (activePage.value === "projects") return ["Projects"];
   return ["Template Library", pageTitle(activePage.value)];
@@ -375,6 +397,7 @@ function pageTitle(page: Page): string {
     agents: "Agents",
     rules: "Rules",
     skills: "Skills",
+    "user-skills": "Global Skills",
     infrastructure: "Infrastructure",
     "model-routes": "Model Proxy",
     "project-detail": "Overview",
@@ -486,10 +509,10 @@ function groupsForProject(projectId: string): ProjectGroup[] {
 }
 
 function statusTone(status: string): string {
-  if (status === "synced" || status === "ready" || status === "active") return "green";
-  if (status === "template_updated") return "purple";
+  if (status === "synced" || status === "ready" || status === "active" || status === "installed") return "green";
+  if (status === "template_updated" || status === "outdated") return "purple";
   if (status === "project_modified" || status === "draft") return "orange";
-  if (status === "diverged") return "red";
+  if (status === "diverged" || status === "modified" || status === "unmanaged") return "red";
   return "gray";
 }
 
@@ -586,14 +609,18 @@ async function openProjectResource(projectId: string, page: Page) {
 async function loadKnowledgeExport(projectId = currentProject.value?.id ?? "") {
   if (!projectId) return;
   knowledgeBusy.value = true;
-  knowledgeError.value = "";
+  if (currentProject.value?.id === projectId) knowledgeError.value = "";
   try {
-    knowledgeExport.value = await fetchProjectKnowledgeExport(projectId);
+    const exported = await fetchProjectKnowledgeExport(projectId);
+    if (currentProject.value?.id !== projectId) return;
+    knowledgeExport.value = exported;
     knowledgeDocument.value = null;
     selectedKnowledgePath.value = "";
-    await openDefaultKnowledgeDocument();
+    await openDefaultKnowledgeDocument(projectId);
   } catch (error) {
-    knowledgeError.value = error instanceof Error ? error.message : String(error);
+    if (currentProject.value?.id === projectId) {
+      knowledgeError.value = error instanceof Error ? error.message : String(error);
+    }
   } finally {
     knowledgeBusy.value = false;
   }
@@ -602,7 +629,7 @@ async function loadKnowledgeExport(projectId = currentProject.value?.id ?? "") {
 async function loadKnowledgeSync(projectId = currentProject.value?.id ?? "") {
   if (!projectId) return;
   knowledgeBusy.value = true;
-  knowledgeError.value = "";
+  if (currentProject.value?.id === projectId) knowledgeError.value = "";
   try {
     const [profileResponse, status, runs, proposals] = await Promise.all([
       fetchKnowledgeSyncProfile(projectId),
@@ -610,6 +637,15 @@ async function loadKnowledgeSync(projectId = currentProject.value?.id ?? "") {
       fetchKnowledgeSyncRuns(projectId),
       fetchKnowledgeProposals(projectId),
     ]);
+    const runningRun = runs.find((run) => run.status === "running") ?? null;
+    const operationState = knowledgeOperationsByProject.value[projectId];
+    if (operationState) {
+      const progressRun = runningRun
+        ?? runs.find((run) => run.id === operationState.progressRun?.id)
+        ?? operationState.progressRun;
+      updateKnowledgeOperation(projectId, { progressRun }, operationState.startedAt);
+    }
+    if (currentProject.value?.id !== projectId) return;
     knowledgeSyncProfile.value = profileResponse.profile;
     knowledgeSyncProfileExists.value = profileResponse.exists;
     knowledgeSyncStatus.value = status;
@@ -623,7 +659,9 @@ async function loadKnowledgeSync(projectId = currentProject.value?.id ?? "") {
     selectedKnowledgeProposalPaths.value =
       selectedKnowledgeProposal.value?.changes.filter((change) => change.selected && !change.applied).map((change) => change.path) ?? [];
   } catch (error) {
-    knowledgeError.value = error instanceof Error ? error.message : String(error);
+    if (currentProject.value?.id === projectId) {
+      knowledgeError.value = error instanceof Error ? error.message : String(error);
+    }
   } finally {
     knowledgeBusy.value = false;
   }
@@ -677,8 +715,43 @@ function parsedKnowledgeExternalReferences() {
     .map((url) => ({ url, kind: "feishu" }));
 }
 
-function knowledgeOperationLabel(operation = knowledgeOperation.value) {
-  if (knowledgeGraphRebuildInProgress.value) {
+function updateKnowledgeOperation(projectId: string, patch: Partial<KnowledgeOperationState>, expectedStartedAt?: number) {
+  const operation = knowledgeOperationsByProject.value[projectId];
+  if (!operation || (expectedStartedAt !== undefined && operation.startedAt !== expectedStartedAt)) return;
+  knowledgeOperationsByProject.value = {
+    ...knowledgeOperationsByProject.value,
+    [projectId]: { ...operation, ...patch },
+  };
+}
+
+function removeKnowledgeOperation(projectId: string, expectedStartedAt: number) {
+  const operation = knowledgeOperationsByProject.value[projectId];
+  if (!operation || operation.startedAt !== expectedStartedAt) return;
+  const next = { ...knowledgeOperationsByProject.value };
+  delete next[projectId];
+  knowledgeOperationsByProject.value = next;
+}
+
+function findOtherOpenWikiOwner(projectId: string) {
+  return Object.entries(knowledgeOperationsByProject.value)
+    .find(([activeProjectId, operation]) => activeProjectId !== projectId && operation.usesOpenWiki)?.[0] ?? "";
+}
+
+function openWikiBusyMessage(projectId: string) {
+  const projectName = projects.value.find((project) => project.id === projectId)?.name ?? projectId;
+  return `${projectName} 项目正在初始化，请稍后再试。`;
+}
+
+function handleOpenWikiBusyError(error: unknown, requestedProjectId: string) {
+  if (!(error instanceof ApiError) || error.code !== "openwiki_busy" || !error.projectId) return false;
+  const message = openWikiBusyMessage(error.projectId);
+  showToast(message);
+  if (currentProject.value?.id === requestedProjectId) knowledgeError.value = message;
+  return true;
+}
+
+function knowledgeOperationLabel(operation = currentKnowledgeOperation.value?.operation) {
+  if (currentKnowledgeOperation.value?.graphRebuildInProgress) {
     return "正在将已有 Knowledge Rebuild Index 同步到 GBrain";
   }
   switch (operation) {
@@ -710,16 +783,17 @@ function knowledgeStageLabel(stage?: string) {
     validating_proposal: "正在校验生成内容",
     generating_proposal: "正在生成 Proposal",
     completed: "Proposal 已生成",
+    cancelled: "任务已取消",
     failed: "任务失败",
   };
   return labels[stage ?? ""] ?? "正在等待服务响应";
 }
 
-function knowledgeProgressLabel() {
-  if (knowledgeGraphRebuildInProgress.value) {
+function knowledgeProgressLabel(operation = currentKnowledgeOperation.value) {
+  if (operation?.graphRebuildInProgress) {
     return "正在幂等导出并索引 GBrain";
   }
-  const run = knowledgeProgressRun.value;
+  const run = operation?.progressRun;
   if (!run) return "正在提交初始化任务";
   if (run.stage === "compiling_openwiki") {
     const detail = run.stageMessage ? `：${run.stageMessage}` : "";
@@ -730,29 +804,35 @@ function knowledgeProgressLabel() {
   return `${knowledgeStageLabel(run.stage)}${progress}`;
 }
 
-function knowledgeProgressIsIndeterminate() {
-  return knowledgeGraphRebuildInProgress.value
-    || !knowledgeProgressRun.value
-    || (knowledgeProgressRun.value.stage === "compiling_openwiki" && !knowledgeProgressRun.value.stageMessage);
+function knowledgeProgressIsIndeterminate(operation = currentKnowledgeOperation.value) {
+  return operation?.graphRebuildInProgress
+    || !operation?.progressRun
+    || (operation.progressRun.stage === "compiling_openwiki" && !operation.progressRun.stageMessage);
 }
 
-function formatKnowledgeOperationElapsed() {
-  const total = Math.max(0, knowledgeOperationElapsedSeconds.value);
+function formatKnowledgeOperationElapsed(operation = currentKnowledgeOperation.value) {
+  const total = Math.max(0, operation?.elapsedSeconds ?? 0);
   const minutes = Math.floor(total / 60);
   const seconds = total % 60;
   return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
 }
 
-async function pollKnowledgeProgress(projectId: string) {
-  while (knowledgeOperation.value && currentProject.value?.id === projectId) {
+async function pollKnowledgeProgress(projectId: string, startedAt: number) {
+  while (knowledgeOperationsByProject.value[projectId]?.startedAt === startedAt) {
     try {
       const runs = await fetchKnowledgeSyncRuns(projectId);
-      knowledgeSyncRuns.value = runs;
-      knowledgeProgressRun.value = runs.find((run) => run.status === "running") ?? knowledgeProgressRun.value;
+      const operation = knowledgeOperationsByProject.value[projectId];
+      if (operation?.startedAt !== startedAt) return;
+      if (currentProject.value?.id === projectId) knowledgeSyncRuns.value = runs;
+      updateKnowledgeOperation(projectId, {
+        progressRun: runs.find((run) => run.status === "running")
+          ?? runs.find((run) => run.id === operation.progressRun?.id)
+          ?? operation.progressRun,
+        elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000),
+      }, startedAt);
     } catch {
       // The primary request will surface any actionable failure. Keep the progress panel visible while it runs.
     }
-    knowledgeOperationElapsedSeconds.value = Math.floor((Date.now() - knowledgeOperationStartedAt.value) / 1000);
     await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
   }
 }
@@ -760,23 +840,42 @@ async function pollKnowledgeProgress(projectId: string) {
 async function runKnowledgeInitialization(mode = "initialize") {
   if (!currentProject.value) return;
   const projectId = currentProject.value.id;
-  const operation = mode === "adopt" || mode === "enrich" ? mode : "initialize";
-  knowledgeOperation.value = operation;
-  knowledgeBusy.value = true;
+  const operation: KnowledgeOperationKind = mode === "adopt" ? "adopt" : (mode === "enrich" ? "enrich" : "initialize");
+  const existingOperation = knowledgeOperationsByProject.value[projectId];
+  if (existingOperation && !(operation === "initialize" && existingOperation.operation === "initialize")) return;
+  if (operation !== "adopt") {
+    const ownerProjectId = findOtherOpenWikiOwner(projectId);
+    if (ownerProjectId) {
+      const message = openWikiBusyMessage(ownerProjectId);
+      showToast(message);
+      knowledgeError.value = message;
+      return;
+    }
+  }
+  const startedAt = Date.now();
+  knowledgeOperationsByProject.value = {
+    ...knowledgeOperationsByProject.value,
+    [projectId]: {
+      operation,
+      usesOpenWiki: operation !== "adopt",
+      startedAt,
+      elapsedSeconds: 0,
+      progressRun: null,
+      graphRebuildInProgress: false,
+    },
+  };
   knowledgeError.value = "";
-  knowledgeProgressRun.value = null;
-  knowledgeGraphRebuildInProgress.value = false;
-  knowledgeOperationStartedAt.value = Date.now();
-  knowledgeOperationElapsedSeconds.value = 0;
-  const progressPolling = pollKnowledgeProgress(projectId);
+  const progressPolling = pollKnowledgeProgress(projectId, startedAt);
   try {
     const result = await initializeKnowledgePreview(projectId, {
       mode,
       externalReferences: mode === "adopt" ? [] : parsedKnowledgeExternalReferences(),
     });
-    showToast(result.message);
+    if (knowledgeOperationsByProject.value[projectId]?.startedAt !== startedAt) return;
+    updateKnowledgeOperation(projectId, { usesOpenWiki: false }, startedAt);
+    if (currentProject.value?.id === projectId) showToast(result.message);
     await loadKnowledgeSync(projectId);
-    if (result.proposal) {
+    if (result.proposal && currentProject.value?.id === projectId) {
       selectedKnowledgeProposal.value = result.proposal;
       selectedKnowledgeProposalPaths.value = result.proposal.changes.filter((change) => change.selected && !change.applied).map((change) => change.path);
     }
@@ -786,58 +885,78 @@ async function runKnowledgeInitialization(mode = "initialize") {
       // GBrain uses stable source/page IDs, so repeating this operation is an
       // idempotent upsert rather than creating duplicate knowledge pages.
       const exported = await fetchProjectKnowledgeExport(projectId);
-      knowledgeExport.value = exported;
+      if (currentProject.value?.id === projectId) knowledgeExport.value = exported;
       const hasApprovedProjectKnowledge = flattenKnowledgeNodes(exported.tree.nodes).some(
         (node) => node.kind === "document" && node.path.startsWith("KnowledgeBase/project/"),
       );
       if (hasApprovedProjectKnowledge) {
-        knowledgeGraphRebuildInProgress.value = true;
+        updateKnowledgeOperation(projectId, { graphRebuildInProgress: true }, startedAt);
         try {
           await rebuildKnowledgeGraph(projectId);
-          showToast("检查并补全完成；已有 Approved Knowledge Rebuild Index 已幂等同步到 GBrain。");
+          if (currentProject.value?.id === projectId) showToast("检查并补全完成；已有 Approved Knowledge Rebuild Index 已幂等同步到 GBrain。");
         } finally {
-          knowledgeGraphRebuildInProgress.value = false;
+          updateKnowledgeOperation(projectId, { graphRebuildInProgress: false }, startedAt);
         }
       } else {
-        showToast("检查并补全完成；当前没有可导入 GBrain 的 Approved Knowledge Rebuild Index。");
+        if (currentProject.value?.id === projectId) showToast("检查并补全完成；当前没有可导入 GBrain 的 Approved Knowledge Rebuild Index。");
       }
     }
   } catch (error) {
-    knowledgeError.value = error instanceof Error ? error.message : String(error);
+    if (
+      knowledgeOperationsByProject.value[projectId]?.startedAt === startedAt
+      && !handleOpenWikiBusyError(error, projectId)
+      && currentProject.value?.id === projectId
+    ) {
+      knowledgeError.value = error instanceof Error ? error.message : String(error);
+    }
   } finally {
-    knowledgeGraphRebuildInProgress.value = false;
-    knowledgeOperation.value = null;
+    updateKnowledgeOperation(projectId, { graphRebuildInProgress: false }, startedAt);
+    removeKnowledgeOperation(projectId, startedAt);
     await progressPolling;
-    knowledgeProgressRun.value = null;
-    knowledgeBusy.value = false;
   }
 }
 
 async function checkKnowledgeUpdatesForCurrentProject() {
   if (!currentProject.value) return;
   const projectId = currentProject.value.id;
-  knowledgeOperation.value = "auto-enrich";
-  knowledgeBusy.value = true;
+  if (knowledgeOperationsByProject.value[projectId]) return;
+  const ownerProjectId = findOtherOpenWikiOwner(projectId);
+  if (ownerProjectId) {
+    const message = openWikiBusyMessage(ownerProjectId);
+    showToast(message);
+    knowledgeError.value = message;
+    return;
+  }
+  const startedAt = Date.now();
+  knowledgeOperationsByProject.value = {
+    ...knowledgeOperationsByProject.value,
+    [projectId]: {
+      operation: "auto-enrich",
+      usesOpenWiki: true,
+      startedAt,
+      elapsedSeconds: 0,
+      progressRun: null,
+      graphRebuildInProgress: false,
+    },
+  };
   knowledgeError.value = "";
-  knowledgeProgressRun.value = null;
-  knowledgeOperationStartedAt.value = Date.now();
-  knowledgeOperationElapsedSeconds.value = 0;
-  const progressPolling = pollKnowledgeProgress(projectId);
+  const progressPolling = pollKnowledgeProgress(projectId, startedAt);
   try {
     const result = await checkKnowledgeUpdates(projectId);
-    showToast(result.message);
+    updateKnowledgeOperation(projectId, { usesOpenWiki: false }, startedAt);
+    if (currentProject.value?.id === projectId) showToast(result.message);
     await loadKnowledgeSync(projectId);
-    if (result.proposal) {
+    if (result.proposal && currentProject.value?.id === projectId) {
       selectedKnowledgeProposal.value = result.proposal;
       selectedKnowledgeProposalPaths.value = result.proposal.changes.filter((change) => change.selected && !change.applied).map((change) => change.path);
     }
   } catch (error) {
-    knowledgeError.value = error instanceof Error ? error.message : String(error);
+    if (!handleOpenWikiBusyError(error, projectId) && currentProject.value?.id === projectId) {
+      knowledgeError.value = error instanceof Error ? error.message : String(error);
+    }
   } finally {
-    knowledgeOperation.value = null;
+    removeKnowledgeOperation(projectId, startedAt);
     await progressPolling;
-    knowledgeProgressRun.value = null;
-    knowledgeBusy.value = false;
   }
 }
 
@@ -906,16 +1025,20 @@ async function refreshKnowledgeExportForCurrentProject() {
 }
 
 async function openKnowledgeDocument(path: string, projectId = "") {
-  if (!currentProject.value) return;
-  knowledgeDocument.value = await fetchProjectKnowledgeExportDocument(projectId || currentProject.value.id, path);
+  const targetProjectId = projectId || currentProject.value?.id;
+  if (!targetProjectId) return;
+  const document = await fetchProjectKnowledgeExportDocument(targetProjectId, path);
+  if (currentProject.value?.id !== targetProjectId) return;
+  knowledgeDocument.value = document;
   selectedKnowledgePath.value = path;
   activeKnowledgeView.value = "docs";
 }
 
-async function openDefaultKnowledgeDocument() {
+async function openDefaultKnowledgeDocument(projectId = currentProject.value?.id ?? "") {
+  if (!projectId || currentProject.value?.id !== projectId) return;
   const path = findDefaultKnowledgePath(knowledgeExport.value?.tree);
   if (path) {
-    await openKnowledgeDocument(path);
+    await openKnowledgeDocument(path, projectId);
   }
 }
 
@@ -1235,6 +1358,60 @@ async function updateSelectedInfrastructure() {
 function openInfrastructureGitHub() {
   if (!selectedInfrastructure.value) return;
   window.open(selectedInfrastructure.value.githubUrl, "_blank", "noopener,noreferrer");
+}
+
+function replaceUserSkill(item: UserSkillItem) {
+  userSkills.value = userSkills.value.map((current) => (current.id === item.id ? item : current));
+}
+
+function userSkillInstalledCount(item: UserSkillItem): number {
+  return item.targets.filter((target) => target.status === "installed").length;
+}
+
+function userSkillManaged(item: UserSkillItem): boolean {
+  return item.targets.some((target) => target.managed);
+}
+
+function userSkillActionLabel(item: UserSkillItem): string {
+  if (item.targets.every((target) => target.status === "installed")) return "Reinstall";
+  if (item.targets.some((target) => target.status === "outdated" || target.status === "modified" || target.status === "unmanaged")) {
+    return "Overwrite";
+  }
+  return "Install";
+}
+
+async function installUserSkillAction(item: UserSkillItem) {
+  if (!window.confirm(`Install ${item.name} to ~/.claude/skills and ~/.codex/skills? Existing folders will be replaced.`)) return;
+  userSkillBusyId.value = item.id;
+  try {
+    replaceUserSkill(await installUserSkill(item.id));
+    showToast(`Installed ${item.name}`);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "User skill install failed.");
+  } finally {
+    userSkillBusyId.value = "";
+  }
+}
+
+async function uninstallUserSkillAction(item: UserSkillItem) {
+  if (!window.confirm(`Remove ${item.name} from ~/.claude/skills and ~/.codex/skills?`)) return;
+  userSkillBusyId.value = item.id;
+  try {
+    replaceUserSkill(await uninstallUserSkill(item.id));
+    showToast(`Uninstalled ${item.name}`);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "User skill uninstall failed.");
+  } finally {
+    userSkillBusyId.value = "";
+  }
+}
+
+async function refreshUserSkills() {
+  try {
+    userSkills.value = await fetchUserSkills();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "User skill refresh failed.");
+  }
 }
 
 async function openProxyTest(route: ModelRoute) {
@@ -1730,8 +1907,9 @@ async function loadData() {
     fetchModelRoutes(),
     fetchInfrastructure(),
     fetchInfrastructureCatalog(),
+    fetchUserSkills(),
   ]);
-  const [bootstrap, routeList, infraList, infraCatalog] = results;
+  const [bootstrap, routeList, infraList, infraCatalog, userSkillList] = results;
 
   if (bootstrap.status === "fulfilled") {
     applyBootstrap(bootstrap.value);
@@ -1755,6 +1933,12 @@ async function loadData() {
     availableInfrastructureItems.value = infraCatalog.value;
   } else {
     failures.push(errorMessage(infraCatalog.reason));
+  }
+
+  if (userSkillList.status === "fulfilled") {
+    userSkills.value = userSkillList.value;
+  } else {
+    failures.push(errorMessage(userSkillList.reason));
   }
 
   error.value = failures.length > 0 ? failures.join("; ") : "";
@@ -1807,6 +1991,9 @@ onMounted(loadData);
         <div class="sidebar-label">System</div>
         <button class="sidebar-item" :class="{ active: activePage === 'infrastructure' }" type="button" @click="openPage('infrastructure')">
           <span class="sidebar-icon">I</span><span>Infrastructure</span>
+        </button>
+        <button class="sidebar-item" :class="{ active: activePage === 'user-skills' }" type="button" @click="openPage('user-skills')">
+          <span class="sidebar-icon">G</span><span>Global Skills</span>
         </button>
         <button class="sidebar-item" :class="{ active: activePage === 'model-routes' }" type="button" @click="openPage('model-routes')">
           <span class="sidebar-icon">M</span><span>Model Proxy</span>
@@ -2004,7 +2191,7 @@ onMounted(loadData);
                 <div class="kiso-header-actions">
                   <button class="btn-secondary" type="button" @click="copyText(loadedKnowledgeMarkdown())">Copy llms context</button>
                   <button class="btn-secondary" type="button" @click="activeKnowledgeView = 'source'">Source</button>
-                  <button class="btn-primary" type="button" :disabled="knowledgeBusy" @click="refreshKnowledgeExportForCurrentProject">
+                  <button class="btn-primary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation" @click="refreshKnowledgeExportForCurrentProject">
                     {{ knowledgeBusy ? "Generating..." : "Regenerate" }}
                   </button>
                 </div>
@@ -2056,12 +2243,12 @@ onMounted(loadData);
                       </div>
                       <span
                         class="chip"
-                        :class="knowledgeOperation ? 'chip-running' : 'chip-purple'"
-                        :aria-label="knowledgeOperation ? 'running' : undefined"
+                        :class="currentKnowledgeOperation ? 'chip-running' : 'chip-purple'"
+                        :aria-label="currentKnowledgeOperation ? 'running' : undefined"
                       >
-                        <span v-if="knowledgeOperation" class="knowledge-running-dot" aria-hidden="true"></span>
-                        {{ knowledgeOperation ? "running" : (knowledgeSyncStatus?.status || "uninitialized") }}
-                        <span v-if="knowledgeOperation" class="knowledge-running-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span v-if="currentKnowledgeOperation" class="knowledge-running-dot" aria-hidden="true"></span>
+                        {{ currentKnowledgeOperation ? "running" : (knowledgeSyncStatus?.status || "uninitialized") }}
+                        <span v-if="currentKnowledgeOperation" class="knowledge-running-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                       </span>
                     </div>
 
@@ -2079,8 +2266,8 @@ onMounted(loadData);
                           <p class="muted">AI 只根据 Git 文件清单、目录统计、Manifest、README 和 CodeGraph 摘要提议规则；Nexus 再做硬安全校验。</p>
                         </div>
                         <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy" @click="discoverKnowledgePolicyForCurrentProject">生成策略</button>
-                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !knowledgeSyncProfile" @click="saveKnowledgePolicyForCurrentProject">保存 Setting.yaml</button>
+                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation" @click="discoverKnowledgePolicyForCurrentProject">生成策略</button>
+                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfile" @click="saveKnowledgePolicyForCurrentProject">保存 Setting.yaml</button>
                         </div>
                       </div>
                       <div v-if="knowledgeDiscovery" class="knowledge-discovery-summary">
@@ -2122,21 +2309,21 @@ onMounted(loadData);
                           <p class="muted">先通过“采用现有 KB”或“初始化 Proposal”建立提交基线；之后可在扫描策略中启用定时增量同步。</p>
                         </div>
                         <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('adopt')">
-                            {{ knowledgeOperation === "adopt" ? "采用中…" : "采用现有 KB" }}
+                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('adopt')">
+                            {{ currentKnowledgeOperation?.operation === "adopt" ? "采用中…" : "采用现有 KB" }}
                           </button>
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('enrich')">
-                            {{ knowledgeOperation === "enrich" ? "补全中…" : "检查并补全" }}
+                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('enrich')">
+                            {{ currentKnowledgeOperation?.operation === "enrich" ? "补全中…" : "检查并补全" }}
                           </button>
-                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('initialize')">
-                            {{ knowledgeOperation === "initialize" ? "初始化中…" : "初始化 Proposal" }}
+                          <button class="btn-primary" type="button" :disabled="(knowledgeBusy && !projectHasRunningInitialization) || (!!currentKnowledgeOperation && currentKnowledgeOperation.operation !== 'initialize') || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('initialize')">
+                            {{ projectHasRunningInitialization ? "重新生成 Proposal" : "初始化 Proposal" }}
                           </button>
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !knowledgeSyncProfileExists" @click="checkKnowledgeUpdatesForCurrentProject">
-                            {{ knowledgeOperation === "check" ? "检查中…" : "检查 Git 更新" }}
+                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfileExists" @click="checkKnowledgeUpdatesForCurrentProject">
+                            {{ currentKnowledgeOperation?.operation === "auto-enrich" ? "检查中…" : "检查 Git 更新" }}
                           </button>
                         </div>
                       </div>
-                      <div v-if="knowledgeOperation" class="knowledge-operation-status" role="status" aria-live="polite">
+                      <div v-if="currentKnowledgeOperation" class="knowledge-operation-status" role="status" aria-live="polite">
                         <span class="chip chip-running" aria-label="running">
                           <span class="knowledge-running-dot" aria-hidden="true"></span>
                           running
@@ -2149,7 +2336,7 @@ onMounted(loadData);
                         <div class="knowledge-progress-track" aria-label="Knowledge operation progress">
                           <span
                             :class="{ 'knowledge-progress-indeterminate': knowledgeProgressIsIndeterminate() }"
-                            :style="knowledgeProgressIsIndeterminate() ? undefined : { width: `${knowledgeProgressRun?.progress ?? 0}%` }"
+                            :style="knowledgeProgressIsIndeterminate() ? undefined : { width: `${currentKnowledgeOperation?.progressRun?.progress ?? 0}%` }"
                           ></span>
                         </div>
                       </div>
@@ -2158,7 +2345,7 @@ onMounted(loadData);
                         <div v-for="run in knowledgeSyncRuns.slice(0, 10)" :key="run.id" class="knowledge-run-row">
                           <span
                             class="chip"
-                            :class="run.status === 'succeeded' ? 'chip-green' : (run.status === 'running' ? 'chip-running' : 'chip-red')"
+                            :class="run.status === 'succeeded' ? 'chip-green' : (run.status === 'running' ? 'chip-running' : (run.status === 'cancelled' ? 'chip-gray' : 'chip-red'))"
                             :aria-label="run.status"
                           >
                             <span v-if="run.status === 'running'" class="knowledge-running-dot" aria-hidden="true"></span>
@@ -2166,7 +2353,9 @@ onMounted(loadData);
                             <span v-if="run.status === 'running'" class="knowledge-running-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                           </span>
                           <strong>{{ run.kind }}</strong>
-                          <span>{{ knowledgeStageLabel(run.stage) }}{{ typeof run.progress === "number" ? ` ${run.progress}%` : "" }}</span>
+                          <span>
+                            {{ knowledgeStageLabel(run.stage) }}{{ run.stageMessage ? `：${run.stageMessage}` : "" }}{{ typeof run.progress === "number" ? ` (${run.progress}%)` : "" }}
+                          </span>
                           <code>{{ run.targetRevision?.slice(0, 12) }}</code>
                           <small v-if="run.reason">{{ run.reason }}</small>
                           <div v-if="run.status === 'failed' && run.error" class="knowledge-run-error" role="alert">
@@ -2186,8 +2375,8 @@ onMounted(loadData);
                           <p class="muted">Pending Proposal 不参与稳定知识检索。应用前会再次检查项目路径与当前 HEAD，防止过期结果覆盖。</p>
                         </div>
                         <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal?.status || '')" @click="rejectSelectedKnowledgeProposal">拒绝</button>
-                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !selectedKnowledgeProposal?.validation.valid || selectedKnowledgeProposal.validation.errors.length > 0 || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal?.status || '') || selectedKnowledgeProposalPaths.length === 0" @click="applySelectedKnowledgeProposal">应用所选文件</button>
+                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal?.status || '')" @click="rejectSelectedKnowledgeProposal">拒绝</button>
+                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !selectedKnowledgeProposal?.validation.valid || selectedKnowledgeProposal.validation.errors.length > 0 || !['pending', 'partially_applied'].includes(selectedKnowledgeProposal?.status || '') || selectedKnowledgeProposalPaths.length === 0" @click="applySelectedKnowledgeProposal">应用所选文件</button>
                         </div>
                       </div>
                       <div v-if="knowledgeProposals.length" class="knowledge-proposal-tabs">
@@ -2255,7 +2444,7 @@ onMounted(loadData);
                           <option value="gbrain">GBrain</option>
                           <option value="fts5">SQLite FTS5</option>
                         </select>
-                        <button class="btn-secondary" type="button" :disabled="knowledgeBusy" @click="searchKnowledgeForCurrentProject">Find knowledge</button>
+                        <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation" @click="searchKnowledgeForCurrentProject">Find knowledge</button>
                       </div>
                     </div>
                     <input v-model="knowledgeRouteTask" class="field-input" placeholder="例如：公会成员加入流程在哪里？" @keyup.enter="searchKnowledgeForCurrentProject" />
@@ -2425,6 +2614,48 @@ onMounted(loadData);
                   </div>
                   <div class="asset-actions">
                     <button class="link-btn" type="button" @click.stop="openInfrastructureDrawer(item)">查看</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <section v-else-if="activePage === 'user-skills'" class="page active">
+            <div class="page-description">Global skills are managed from the repository <code>skills/</code> directory. Install copies each skill folder into <code>~/.claude/skills</code> and <code>~/.codex/skills</code>; project templates are not affected.</div>
+            <div class="page-actions infrastructure-actions">
+              <button class="btn-secondary" type="button" @click="refreshUserSkills">Refresh</button>
+            </div>
+            <div v-if="userSkills.length === 0" class="empty-inline">No global skills found under skills/.</div>
+            <div v-else class="asset-grid compact infrastructure-grid">
+              <article v-for="item in userSkills" :key="item.id" class="asset-card infrastructure-card">
+                <div class="asset-card-header">
+                  <div class="asset-icon asset-icon-manual"></div>
+                  <div>
+                    <div class="asset-title">{{ item.name }}</div>
+                    <div class="asset-meta">global skill / {{ item.fileCount }} files</div>
+                  </div>
+                  <span class="chip chip-teal">{{ userSkillInstalledCount(item) }}/{{ item.targets.length }}</span>
+                </div>
+                <div class="asset-card-body">
+                  <div class="asset-desc">{{ item.description || "No description." }}</div>
+                  <div class="asset-template-meta">
+                    <span>{{ item.sourcePath }}</span>
+                  </div>
+                  <div class="asset-chip-row">
+                    <span v-for="target in item.targets" :key="target.id" class="chip" :class="`chip-${statusTone(target.status)}`" :title="target.path">
+                      {{ target.label }} · {{ target.status }}
+                    </span>
+                  </div>
+                </div>
+                <div class="asset-card-footer">
+                  <div class="asset-chip-row">
+                    <span class="chip chip-gray mono">{{ item.sourceHash.slice(0, 8) }}</span>
+                  </div>
+                  <div class="asset-actions">
+                    <button class="btn-secondary" type="button" :disabled="userSkillBusyId === item.id" @click="installUserSkillAction(item)">
+                      {{ userSkillBusyId === item.id ? "Installing..." : userSkillActionLabel(item) }}
+                    </button>
+                    <button v-if="userSkillManaged(item)" class="btn-secondary danger" type="button" :disabled="userSkillBusyId === item.id" @click="uninstallUserSkillAction(item)">Uninstall</button>
                   </div>
                 </div>
               </article>

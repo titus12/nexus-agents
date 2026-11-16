@@ -16,6 +16,22 @@ what "externally callable" means on its platform.
 | [Comments](#comments) | Adding or changing a method or type |
 | [Logging](#logging) | Adding or changing a log call |
 
+## Design First
+
+Design the external contract before writing code, in any language.
+
+- Define inputs, outputs, error semantics (not-found vs failure vs caller
+  error), side effects (does a read write state?), timeouts and retries,
+  concurrency rules, and failure partial states.
+- Also define the protocol or wire format, key or schema layout, versioning,
+  and compatibility (how old and new formats coexist, rollout order).
+- Keep the external surface minimal. Internal helpers stay private to the
+  unit; implementation details do not leak into the contract.
+- Contract changes (public API, wire format, error semantics) that the user has
+  not already specified must be raised and confirmed before implementation.
+- Match the existing interface style of the surrounding code; do not introduce
+  a parallel design.
+
 ## Precedence
 
 Highest first:
