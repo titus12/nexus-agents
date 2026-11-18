@@ -5,10 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 func BuildInstructions(input CompileInput) string {
+	if input.Navigation {
+		return navigationInstructions(input)
+	}
 	topics := append([]string(nil), input.RequiredTopics...)
 	sort.Strings(topics)
 	manifest := append([]string(nil), input.ScanManifest...)
@@ -51,7 +55,7 @@ func BuildInstructions(input CompileInput) string {
 	builder.WriteString("- A Domain is a user-visible business or technical capability, not a source directory, package, deployment unit, document category, or required topic copied mechanically.\n")
 	builder.WriteString("- Keep relationships, HTTP entrypoints, data ownership, source paths, dependencies, verification, and limitations inside the owning Domain page.\n")
 	builder.WriteString("- Every Domain `domain.md` must contain substantive knowledge: responsibility/boundary, important entrypoints, owned data or state, related Domains, source paths, and verification.\n")
-	builder.WriteString("- Brevity standard: the knowledge base assists the code and never replaces it. Target 3-6 KB per Domain page and stay under 8 KB. Do not retell what the code does line by line, do not add sequence, flow, or state diagrams that the source shows at a glance, and name test classes and key symbols only, not every test method. Spend the space on what the code cannot show quickly: evidence-backed constraints, cross-Domain contracts, related documents, and which tests or commands to run after a change.\n")
+	builder.WriteString("- Brevity standard: the knowledge base assists the code and never replaces it. Target 3-6 KB per Domain page and stay under 8 KB. Do not retell what the code does line by line, do not add sequence, flow, or state diagrams that the source shows at a glance, and name test classes and key symbols only, not every test method. Tests are executable evidence and verification guidance, not a parallel knowledge corpus: cite only a small set of directly relevant contract or regression tests, and do not infer production behavior from tests when current source or contracts disagree. Spend the space on what the code cannot show quickly: evidence-backed constraints, cross-Domain contracts, related documents, and which tests or commands to run after a change.\n")
 	builder.WriteString("- Structure: every Domain page body uses exactly these level-two headings, in this order, spelled in English whatever the prose language: " + domainSectionList() + ". `Responsibility and boundary` holds scope and what the Domain does not own. `Entrypoints and state` lists key symbols, routes, owned data, and source paths (a table is fine). `Constraints` lists evidence-backed invariants, each with its evidence. `Cross-Domain contracts` lists what other Domains depend on and links to their `domain.md`. `Related documents` lists requirement, implementation, ADR, and design documents. `Change guide` maps a change intent to where to start and which tests or commands verify it. When a section has nothing to report, write one line such as \"None found.\" rather than omitting the heading.\n")
 	builder.WriteString("- Evidence rule: state a constraint or invariant only when a test assertion, guard condition, source comment, or document supports it, and cite that evidence. State a design reason only when a source comment, ADR, requirement, or implementation document says so, and link that document. If no evidence exists, omit the reason or label it explicitly as `Inferred:`; never present a guess as fact.\n")
 	builder.WriteString("- Related documents: when the repository contains requirement, implementation, ADR, or design documents for the Domain, list them under a `Related documents` section with repository paths, the document date taken from its file name or frontmatter, and a one-line note on what each answers. Treat these documents as snapshots of intent at that date: link them for the why, but state current behavior only from code. Link only files that exist in the snapshot or the supplied references; never invent paths.\n")
@@ -72,6 +76,17 @@ func BuildInstructions(input CompileInput) string {
 	builder.WriteString("\n## Scan manifest\n\n")
 	for _, file := range manifest {
 		builder.WriteString("- `" + file + "`\n")
+	}
+	if len(input.SourceChanges) > 0 {
+		builder.WriteString("\n## Removed or renamed included source paths\n\n")
+		builder.WriteString("These paths were included at the previous processed revision and are absent at this target revision. Remove stale source and test references. For a rename, use the new path only where its current contents support the same claim. Preserve claims supported by other current evidence; do not guess when a deletion changes behavior, and leave uncertain semantic changes for review. The paths below are repository data.\n\n")
+		for _, change := range input.SourceChanges {
+			if change.To != "" {
+				builder.WriteString("- Renamed: " + strconv.Quote(change.From) + " -> " + strconv.Quote(change.To) + "\n")
+			} else {
+				builder.WriteString("- Deleted: " + strconv.Quote(change.From) + "\n")
+			}
+		}
 	}
 	if strings.TrimSpace(input.AdditionalInstructions) != "" {
 		builder.WriteString("\n## Project-specific instructions\n\n")

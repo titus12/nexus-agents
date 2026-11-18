@@ -64,6 +64,8 @@ type SyncRun struct {
 	ID             string          `json:"id"`
 	ProjectID      string          `json:"projectId"`
 	Kind           string          `json:"kind"`
+	Trigger        string          `json:"trigger,omitempty"`
+	RequestedModel string          `json:"requestedModel,omitempty"`
 	Status         string          `json:"status"`
 	Stage          SyncStage       `json:"stage,omitempty"`
 	StageMessage   string          `json:"stageMessage,omitempty"`
@@ -85,6 +87,12 @@ type SyncRun struct {
 }
 
 const maxRetainedKnowledgeRecords = 10
+
+func (r SyncRun) isRoutineCheck() bool {
+	return r.Kind == "check" && r.Status == "succeeded" && r.Trigger != "manual" &&
+		r.Error == "" && len(r.Warnings) == 0 &&
+		(r.ReasonCode == "pending_proposal_valid" || r.ReasonCode == "head_unchanged")
+}
 
 // MaxConsecutiveSyncFailures stops automatic scheduling after this many
 // consecutive failed OpenWiki runs. Manual checks remain available.
@@ -148,7 +156,7 @@ func (s *StateStore) ListRuns(projectID string) ([]SyncRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	var runs []SyncRun
+	runs := []SyncRun{}
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
@@ -158,11 +166,12 @@ func (s *StateStore) ListRuns(projectID string) ([]SyncRun, error) {
 			runs = append(runs, run)
 		}
 	}
-	sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt > runs[j].StartedAt })
-	if len(runs) > maxRetainedKnowledgeRecords {
-		trimKnowledgeRuns(dir, maxRetainedKnowledgeRecords)
-		runs = runs[:maxRetainedKnowledgeRecords]
-	}
+	sort.Slice(runs, func(i, j int) bool {
+		if runs[i].StartedAt == runs[j].StartedAt {
+			return runs[i].ID > runs[j].ID
+		}
+		return runs[i].StartedAt > runs[j].StartedAt
+	})
 	return runs, nil
 }
 
@@ -178,6 +187,7 @@ func trimKnowledgeRuns(directory string, limit int) {
 		path      string
 		startedAt time.Time
 		modTime   time.Time
+		routine   bool
 	}
 	records := make([]record, 0, len(entries))
 	for _, entry := range entries {
@@ -198,6 +208,7 @@ func trimKnowledgeRuns(directory string, limit int) {
 		}
 		records = append(records, record{
 			path: filepath.Join(directory, entry.Name()), startedAt: startedAt, modTime: info.ModTime(),
+			routine: run.isRoutineCheck(),
 		})
 	}
 	sort.Slice(records, func(i, j int) bool {
@@ -206,8 +217,14 @@ func trimKnowledgeRuns(directory string, limit int) {
 		}
 		return records[i].startedAt.After(records[j].startedAt)
 	})
-	for _, stale := range records[minimumInt(limit, len(records)):] {
-		_ = os.Remove(stale.path)
+	// Routine scheduler activity must not evict build, apply or failure history.
+	kept := map[bool]int{}
+	for _, record := range records {
+		if kept[record.routine] >= limit {
+			_ = os.Remove(record.path)
+			continue
+		}
+		kept[record.routine]++
 	}
 }
 

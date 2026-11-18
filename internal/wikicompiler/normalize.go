@@ -15,7 +15,9 @@ import (
 
 var resourceLinePattern = regexp.MustCompile(`(?m)^resource:\s*["']?([^"'\n]+)["']?\s*$`)
 var controlDocumentReferencePattern = regexp.MustCompile("(?i)`?(?:openwiki/|KnowledgeBase/project/)INSTRUCTIONS\\.md`?")
-var markdownLinkTargetPattern = regexp.MustCompile(`\]\(([^)]+)\)`)
+var markdownLinkPattern = regexp.MustCompile(`(!?)\[([^\]]+)\]\(([^)]+)\)`)
+var markdownLinkSchemePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+var openWikiBrokenInternalLinkCommentPattern = regexp.MustCompile(`(?m)^[ \t]*<!--\s*openwiki: broken internal link \[[^\]]*\][^\r\n]*-->[ \t]*\r?\n?`)
 
 var canonicalOKFTypes = map[string]string{
 	"index": "Index", "log": "Log", "project": "Project", "routing": "Routing",
@@ -81,6 +83,7 @@ func ReadAndNormalizeOpenWiki(repositoryRoot, knowledgeRoot string) (map[string]
 		return nil, nil, fmt.Errorf("OpenWiki produced no Markdown knowledge files")
 	}
 	destinations := make(map[string]string, len(sourceFiles))
+	domainDestinations := make(map[string]string, len(sourceFiles)*2)
 	destinationOwners := map[string]string{}
 	for _, source := range sourceFiles {
 		destination := domainDestination(knowledgeRoot, source.relative)
@@ -89,13 +92,25 @@ func ReadAndNormalizeOpenWiki(repositoryRoot, knowledgeRoot string) (map[string]
 		}
 		destinations[source.relative] = destination
 		destinationOwners[destination] = source.relative
+		domainDirectory := path.Dir(source.relative)
+		domainParts := strings.Split(domainDirectory, "/")
+		if path.Base(source.relative) == "domain.md" && len(domainParts) == 2 && domainParts[0] == "domains" {
+			domainDestinations[domainDirectory] = destination
+			domainDestinations[path.Join(domainDirectory, "index.md")] = destination
+		}
 	}
 	files := map[string][]byte{}
 	var warnings []string
 	for _, source := range sourceFiles {
 		destination := destinations[source.relative]
 		normalized, warning := normalizeMarkdown(destination, source.content, knowledgeRoot)
-		normalized = rewriteMarkdownLinks(normalized, source.relative, destination, destinations)
+		normalized, removedBrokenLinkComment := stripOpenWikiBrokenInternalLinkComments(normalized)
+		var linkWarnings []string
+		normalized, linkWarnings = rewriteMarkdownLinks(normalized, source.relative, destination, destinations, domainDestinations)
+		warnings = append(warnings, linkWarnings...)
+		if removedBrokenLinkComment && len(linkWarnings) == 0 {
+			warnings = append(warnings, source.relative+": removed an OpenWiki broken-link diagnostic comment; review the related reference.")
+		}
 		if warning != "" {
 			warnings = append(warnings, warning)
 		}
@@ -561,14 +576,20 @@ func isPlainDirectoryListing(content string) bool {
 	return true
 }
 
-func rewriteMarkdownLinks(content, sourceRelative, destination string, destinations map[string]string) string {
-	return markdownLinkTargetPattern.ReplaceAllStringFunc(content, func(match string) string {
-		submatches := markdownLinkTargetPattern.FindStringSubmatch(match)
-		if len(submatches) != 2 {
+func stripOpenWikiBrokenInternalLinkComments(content string) (string, bool) {
+	cleaned := openWikiBrokenInternalLinkCommentPattern.ReplaceAllString(content, "")
+	return cleaned, cleaned != content
+}
+
+func rewriteMarkdownLinks(content, sourceRelative, destination string, destinations, domainDestinations map[string]string) (string, []string) {
+	var warnings []string
+	rewritten := markdownLinkPattern.ReplaceAllStringFunc(content, func(match string) string {
+		submatches := markdownLinkPattern.FindStringSubmatch(match)
+		if len(submatches) != 4 {
 			return match
 		}
-		target := strings.TrimSpace(submatches[1])
-		if target == "" || strings.HasPrefix(target, "#") || strings.Contains(target, "://") {
+		imagePrefix, label, target := submatches[1], submatches[2], strings.TrimSpace(submatches[3])
+		if target == "" || strings.HasPrefix(target, "#") || markdownLinkSchemePattern.MatchString(target) {
 			return match
 		}
 		anchor := ""
@@ -579,6 +600,9 @@ func rewriteMarkdownLinks(content, sourceRelative, destination string, destinati
 		resolved := path.Clean(path.Join(path.Dir(sourceRelative), strings.TrimPrefix(target, "./")))
 		targetDestination, ok := destinations[resolved]
 		if !ok {
+			targetDestination, ok = domainDestinations[resolved]
+		}
+		if !ok {
 			// A link that climbs out of openwiki/ points at a repository file
 			// (source code or a document). The page moves deeper when it is
 			// promoted into the KnowledgeBase, so re-aim the link at the same
@@ -588,7 +612,11 @@ func rewriteMarkdownLinks(content, sourceRelative, destination string, destinati
 				if err != nil {
 					return match
 				}
-				return "](" + filepath.ToSlash(relativeTarget) + anchor + ")"
+				return imagePrefix + "[" + label + "](" + filepath.ToSlash(relativeTarget) + anchor + ")"
+			}
+			if !path.IsAbs(resolved) && resolved != "." && !strings.HasPrefix(resolved, "../") {
+				warnings = append(warnings, fmt.Sprintf("%s: internal OpenWiki target %q is not promoted to the KnowledgeBase; kept its link text for review.", sourceRelative, target))
+				return label
 			}
 			return match
 		}
@@ -596,8 +624,10 @@ func rewriteMarkdownLinks(content, sourceRelative, destination string, destinati
 		if err != nil {
 			return match
 		}
-		return "](" + filepath.ToSlash(relativeTarget) + anchor + ")"
+		return imagePrefix + "[" + label + "](" + filepath.ToSlash(relativeTarget) + anchor + ")"
 	})
+	sort.Strings(warnings)
+	return rewritten, warnings
 }
 
 func ensureDomainIndexes(files map[string][]byte, knowledgeRoot string) error {

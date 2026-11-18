@@ -114,7 +114,7 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 	if !retainWorkspace {
 		defer o.Workspaces.Remove(workspace)
 	}
-	if len(input.ScanManifest) > 0 {
+	if input.RestrictToManifest || len(input.ScanManifest) > 0 {
 		if err := PruneToManifest(workspace.RepositoryRoot, input.ScanManifest); err != nil {
 			return GeneratedBundle{}, err
 		}
@@ -122,12 +122,15 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 	if err := ProjectExternalSources(workspace.RepositoryRoot, input.ExternalSources); err != nil {
 		return GeneratedBundle{}, err
 	}
-	if update && len(input.ExistingKnowledge) > 0 {
+	if update && !input.Navigation && len(input.ExistingKnowledge) > 0 {
 		if err := SeedOpenWiki(workspace.RepositoryRoot, input.ExistingKnowledge); err != nil {
 			return GeneratedBundle{}, err
 		}
 	}
 	instructions := BuildInstructions(input)
+	if input.Navigation && o.Modular {
+		instructions = navigationPlanInstructions(input)
+	}
 	if err := WriteInstructions(workspace.RepositoryRoot, instructions); err != nil {
 		return GeneratedBundle{}, err
 	}
@@ -139,7 +142,7 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 	if timeout <= 0 {
 		timeout = 60 * time.Minute
 	}
-	if !update && o.Modular {
+	if o.Modular {
 		return o.compileByDomain(ctx, input, workspace, expectedVersion, retainWorkspace)
 	}
 	runCtx, runCancel := context.WithTimeout(ctx, timeout)
@@ -148,7 +151,7 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 	if update {
 		runMode = "--update"
 	}
-	result, runErr := o.Runner.Run(runCtx, workspace.RepositoryRoot, input.Environment, "openwiki", "code", runMode, "--print")
+	result, runErr := o.Runner.Run(runCtx, workspace.RepositoryRoot, input.Environment, "openwiki", openWikiCodeArgs(input.Model, runMode, "")...)
 	runContextErr := runCtx.Err()
 	if runErr != nil {
 		if runContextErr == context.DeadlineExceeded {
@@ -160,6 +163,20 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 	if err != nil {
 		return GeneratedBundle{}, err
 	}
+	if input.Navigation {
+		if problems := navigationProblems(files, workspace.RepositoryRoot, input.KnowledgeRoot, "", input.ScanManifest); len(problems) > 0 {
+			return GeneratedBundle{}, fmt.Errorf("OpenWiki navigation is invalid: %s", strings.Join(problems, "; "))
+		}
+		if err := renderNavigationFiles(files, input.KnowledgeRoot); err != nil {
+			return GeneratedBundle{}, err
+		}
+		paths := make([]string, 0, len(files))
+		for relative := range files {
+			paths = append(paths, relative)
+		}
+		sort.Strings(paths)
+		return GeneratedBundle{Navigation: true, Files: files, Paths: paths, Compiler: "openwiki", Version: expectedVersion, Warnings: warnings}, nil
+	}
 	thin := thinDomainPaths(files, input.KnowledgeRoot)
 	aliasRepair := domainAliasRepairPaths(files, input.KnowledgeRoot)
 	if len(thin) > 0 || len(aliasRepair) > 0 {
@@ -168,10 +185,7 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 			workspace.RepositoryRoot,
 			input.Environment,
 			"openwiki",
-			"code",
-			"--update",
-			"--print",
-			domainRepairPrompt(thin, aliasRepair, input.Language),
+			openWikiCodeArgs(input.Model, "--update", domainRepairPrompt(thin, aliasRepair, input.Language))...,
 		)
 		if repairErr != nil {
 			if runCtx.Err() == context.DeadlineExceeded {
@@ -206,6 +220,17 @@ func (o *OpenWiki) compile(ctx context.Context, input CompileInput, update bool)
 		Files: files, Paths: paths, Compiler: "openwiki", Version: expectedVersion,
 		WorkspaceRoot: workspaceRoot, Output: bounded(result.Stdout, 16000), Warnings: warnings,
 	}, nil
+}
+
+func openWikiCodeArgs(model, mode, prompt string) []string {
+	args := []string{"code", mode, "--print"}
+	if model != "" {
+		args = append(args, "--modelId", model)
+	}
+	if prompt != "" {
+		args = append(args, prompt)
+	}
+	return args
 }
 
 func parseVersion(output string) string {

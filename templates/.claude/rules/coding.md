@@ -5,10 +5,11 @@ paths:
 
 # Coding: Comments and Logging
 
-Applies when writing or changing code. Language files (`go-coding.md`,
-`unity-coding.md`, `dotnet-coding.md`) add syntax details and must not
-contradict this file. The one allowed narrowing: a language file may define
-what "externally callable" means on its platform.
+Applies when writing or changing code for Go, Unity C#, or .NET projects.
+Import selects one project type, so only its matching language rule (`go-coding.md`,
+`unity-coding.md`, or `dotnet-coding.md`) applies and is expected in that project.
+That rule adds syntax details and must not contradict this file. The one allowed
+narrowing: a language rule may define what "externally callable" means on its platform.
 
 | Section | Read when |
 |---|---|
@@ -18,7 +19,7 @@ what "externally callable" means on its platform.
 
 ## Design First
 
-Design the external contract before writing code, in any language.
+Design the external contract before writing code in any supported project type (Go, Unity, or .NET).
 
 - Define inputs, outputs, error semantics (not-found vs failure vs caller
   error), side effects (does a read write state?), timeouts and retries,

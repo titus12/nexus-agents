@@ -11,6 +11,9 @@ type Provider interface {
 }
 
 type CompileInput struct {
+	Navigation             bool
+	Model                  string
+	AffectedPaths          []string
 	ProjectID              string
 	RunID                  string
 	ProjectRoot            string
@@ -21,6 +24,8 @@ type CompileInput struct {
 	RequiredTopics         []string
 	AdditionalInstructions string
 	ScanManifest           []string
+	SourceChanges          []SourcePathChange
+	RestrictToManifest     bool
 	ExistingKnowledge      map[string][]byte
 	ExternalSources        []ExternalSource
 	Environment            map[string]string
@@ -34,6 +39,13 @@ type CompileInput struct {
 	singleDomain *plannedDomain
 }
 
+// SourcePathChange describes an included path removed from the target
+// revision. To is empty for a deletion and set for a Git-detected rename.
+type SourcePathChange struct {
+	From string
+	To   string
+}
+
 type ExternalSource struct {
 	Title     string
 	SourceURL string
@@ -42,6 +54,7 @@ type ExternalSource struct {
 }
 
 type GeneratedBundle struct {
+	Navigation    bool              `json:"-"`
 	Files         map[string][]byte `json:"-"`
 	Paths         []string          `json:"paths"`
 	Compiler      string            `json:"compiler"`

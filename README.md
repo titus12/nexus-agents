@@ -235,6 +235,10 @@ GET  /proxy/codex/v1/models
 ```
 ## Knowledge Sync（OpenWiki）
 
+新版检索通过 `/api/projects/{id}/knowledge/directory?q=...` 返回排序后的源码、文档和测试入口。项目页面的 Routing 和项目模板中的 `nexus-knowledge-retrieval` skill 使用这个接口。旧项目可以用「检查并补全」生成新版目录 Proposal，应用后生效。目录检索只读结构化 `navigation` 条目，并可直接按标题查找 `Docs/requirement` 和 `Docs/implementation` 下的文档。
+
+跨项目关系由已验证的任务发现逐步维护，保存在一个参与项目的 `KnowledgeBase/global/relations.json`。检索从任一端都能找到相关条目。服务按关系去重并限制每个发起方功能最多 3 条、工作区最多 100 条。维护命令和字段见 [检索 skill](templates/.agents/skills/nexus-knowledge-retrieval/SKILL.md)。
+
 项目知识同步使用以下职责边界：
 
 - `CodeGraph`：当前代码事实、调用关系和影响分析接口；

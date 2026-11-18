@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFile } from "node:fs/promises";
 
 function parseArgs(argv) {
   const args = {};
@@ -23,8 +24,11 @@ function normalizeLocalPath(value) {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-async function requestJson(url) {
-  const response = await fetch(url, { headers: { Accept: "application/json" } });
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: { Accept: "application/json", ...(options.body ? { "Content-Type": "application/json" } : {}) },
+  });
   if (!response.ok) {
     const body = await response.text();
     throw new Error(`${url} returned ${response.status}: ${body.trim()}`);
@@ -34,8 +38,9 @@ async function requestJson(url) {
 
 const args = parseArgs(process.argv.slice(2));
 const query = String(args.query || "").trim();
-if (!query) {
-  console.error('Usage: node .agents/skills/nexus-knowledge-retrieval/find-knowledge.mjs --query "<task or question>"');
+const globalActions = [args["list-global"], args["record-global"], args["remove-global"]].filter(Boolean);
+if (Number(Boolean(query)) + globalActions.length !== 1) {
+  console.error('Use exactly one of --query "<question>", --list-global, --record-global <json-file>, or --remove-global <id>.');
   process.exit(2);
 }
 
@@ -55,27 +60,25 @@ if (matches.length > 1) {
 }
 
 const project = matches[0];
-const params = new URLSearchParams({
-  q: query,
-  mode: "context",
-  maxTokens: String(args.maxTokens || "6000"),
-});
-const result = await requestJson(
-  `${endpoint}/api/projects/${encodeURIComponent(project.id)}/knowledge/retrieve?${params.toString()}`,
-);
-
-console.log(JSON.stringify({
-  projectId: project.id,
-  engine: result.engine || "unknown",
-  scope: result.scope || "project",
-  projectIds: result.projectIds || [project.id],
-  normalizedQuery: result.normalizedQuery || query,
-  degraded: Boolean(result.degraded),
-  fallbackReason: result.fallbackReason || "",
-  usedTokens: result.tokenBudget?.usedTokens || 0,
-  maxTokens: result.tokenBudget?.maxTokens || 6000,
-  sources: result.sources || [],
-}, null, 2));
-console.log("");
-console.log(result.loadedKnowledgeMarkdown || "## Loaded Knowledge\n\nNo knowledge was returned.");
+const knowledge = `${endpoint}/api/projects/${encodeURIComponent(project.id)}/knowledge`;
+if (args["list-global"]) {
+  console.log(JSON.stringify(await requestJson(`${knowledge}/global-relations`), null, 2));
+} else if (args["record-global"]) {
+  const relation = JSON.parse(await readFile(args["record-global"], "utf8"));
+  const record = await requestJson(`${knowledge}/global-relations`, { method: "PUT", body: JSON.stringify(relation) });
+  console.log(JSON.stringify(record, null, 2));
+} else if (args["remove-global"]) {
+  const params = new URLSearchParams({ id: args["remove-global"] });
+  const response = await fetch(`${knowledge}/global-relations?${params}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(await response.text());
+  console.log(`Removed global relation ${args["remove-global"]}`);
+} else {
+  const params = new URLSearchParams({ q: query, limit: String(args.limit || "4") });
+  const result = await requestJson(`${knowledge}/directory?${params}`);
+  const projectIds = new Set(result.entries.flatMap((entry) => entry.targets.map((target) => target.projectId)));
+  const projectRoots = Object.fromEntries(projects
+    .filter((item) => projectIds.has(item.id))
+    .map((item) => [item.id, item.localPath || item.path]));
+  console.log(JSON.stringify({ query, projectRoots, entries: result.entries }, null, 2));
+}
 

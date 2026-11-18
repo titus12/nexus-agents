@@ -8,11 +8,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
 	"nexus-agents/internal/knowledgebase"
+	"nexus-agents/internal/wikicompiler"
 )
 
 type ProposalStatus string
@@ -30,6 +33,8 @@ const (
 )
 
 type KnowledgeProposal struct {
+	Directory       bool               `json:"directory,omitempty"`
+	RequestedModel  string             `json:"requestedModel,omitempty"`
 	ID              string             `json:"id"`
 	ProjectID       string             `json:"projectId"`
 	ProjectRoot     string             `json:"projectRoot"`
@@ -100,6 +105,284 @@ func BuildProposal(projectID, projectRoot, branch, baseRevision, targetRevision,
 		Evidence: evidence, Validation: validation, Warnings: []string{},
 		CreatedAt: time.Now().Format(time.RFC3339),
 	}, nil
+}
+
+func selectStructuralRepairChanges(proposal *KnowledgeProposal, sourceChanges []wikicompiler.SourcePathChange) {
+	if proposal == nil {
+		return
+	}
+	for index := range proposal.Changes {
+		change := &proposal.Changes[index]
+		if change.Action == "update" && repairableMetadataOnlyChange(change.Before, change.After) &&
+			!containsRemovedSourcePath(change.After, sourceChanges) {
+			continue
+		}
+		change.Selected = false
+	}
+}
+
+func repairableMetadataOnlyChange(before, after string) bool {
+	beforeFrontmatter, beforeBody, beforeOK := knowledgebase.ParseFrontmatter(before)
+	afterFrontmatter, afterBody, afterOK := knowledgebase.ParseFrontmatter(after)
+	if !beforeOK || !afterOK || beforeBody != afterBody {
+		return false
+	}
+	var beforeFields, afterFields map[string]any
+	if yaml.Unmarshal([]byte(beforeFrontmatter.Raw), &beforeFields) != nil ||
+		yaml.Unmarshal([]byte(afterFrontmatter.Raw), &afterFields) != nil ||
+		beforeFields == nil || afterFields == nil {
+		return false
+	}
+	if reflect.DeepEqual(beforeFields, afterFields) {
+		return false
+	}
+	stripRepairableMetadata(beforeFields)
+	stripRepairableMetadata(afterFields)
+	return reflect.DeepEqual(beforeFields, afterFields)
+}
+
+func stripRepairableMetadata(fields map[string]any) {
+	for _, key := range []string{
+		"sourcePaths", "source_paths", "testPaths", "test_paths",
+		"verificationPaths", "verification_paths",
+		"sourceRevision", "source_revision", "generatedBy", "generated_by", "generatedAt", "generated_at", "timestamp",
+	} {
+		delete(fields, key)
+	}
+	if openwiki, ok := fields["openwiki"].(map[string]any); ok {
+		for _, key := range []string{"sourcePaths", "source_paths", "testPaths", "test_paths", "verificationPaths", "verification_paths"} {
+			delete(openwiki, key)
+		}
+		if len(openwiki) == 0 {
+			delete(fields, "openwiki")
+		}
+	}
+}
+
+func repairSourceReferenceMetadata(generated, existing map[string][]byte, changes []wikicompiler.SourcePathChange) {
+	if generated == nil || len(changes) == 0 {
+		return
+	}
+	pathChanges := make(map[string]string, len(changes))
+	for _, change := range changes {
+		from := normalizeRelativePath(change.From)
+		if from != "" {
+			pathChanges[from] = normalizeRelativePath(change.To)
+		}
+	}
+	candidates := make(map[string][]byte, len(existing)+len(generated))
+	for relative, content := range existing {
+		if isKnowledgeMarkdownPath(relative) {
+			candidates[normalizeRelativePath(relative)] = content
+		}
+	}
+	for relative, content := range generated {
+		if isKnowledgeMarkdownPath(relative) {
+			candidates[normalizeRelativePath(relative)] = content
+		}
+	}
+	for relative, content := range candidates {
+		repaired, changed := repairKnowledgeReferenceFrontmatter(content, pathChanges)
+		if changed {
+			generated[relative] = repaired
+		}
+	}
+}
+
+func sourceReferencePaths(content []byte) []string {
+	frontmatter, _, ok := knowledgebase.ParseFrontmatter(string(content))
+	if !ok {
+		return nil
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(frontmatter.Raw), &document); err != nil || len(document.Content) == 0 {
+		return nil
+	}
+	var paths []string
+	collectSourceReferencePaths(document.Content[0], &paths)
+	return uniquePathList(paths)
+}
+
+func collectSourceReferencePaths(node *yaml.Node, paths *[]string) {
+	if node == nil {
+		return
+	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key, value := node.Content[index], node.Content[index+1]
+			if key.Kind == yaml.ScalarNode && isSourceReferenceKey(key.Value) {
+				collectSourceReferenceValues(value, paths)
+				continue
+			}
+			collectSourceReferencePaths(value, paths)
+		}
+	case yaml.SequenceNode:
+		for _, child := range node.Content {
+			collectSourceReferencePaths(child, paths)
+		}
+	}
+}
+
+func collectSourceReferenceValues(node *yaml.Node, paths *[]string) {
+	if node == nil {
+		return
+	}
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if relative := normalizeRelativePath(node.Value); relative != "" {
+			*paths = append(*paths, relative)
+		}
+	case yaml.SequenceNode:
+		for _, child := range node.Content {
+			collectSourceReferenceValues(child, paths)
+		}
+	}
+}
+
+func isKnowledgeMarkdownPath(relative string) bool {
+	relative = normalizeRelativePath(relative)
+	return strings.HasPrefix(relative, DefaultKnowledgeRoot+"/") && strings.EqualFold(filepath.Ext(relative), ".md")
+}
+
+func repairKnowledgeReferenceFrontmatter(content []byte, changes map[string]string) ([]byte, bool) {
+	frontmatter, body, ok := knowledgebase.ParseFrontmatter(string(content))
+	if !ok {
+		return content, false
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(frontmatter.Raw), &document); err != nil || len(document.Content) == 0 {
+		return content, false
+	}
+	if !repairReferenceNode(document.Content[0], changes) {
+		return content, false
+	}
+	encoded, err := yaml.Marshal(document.Content[0])
+	if err != nil {
+		return content, false
+	}
+	updated := "---\n" + strings.TrimRight(string(encoded), "\n") + "\n---\n" + body
+	return []byte(updated), true
+}
+
+func repairReferenceNode(node *yaml.Node, changes map[string]string) bool {
+	if node == nil {
+		return false
+	}
+	changed := false
+	switch node.Kind {
+	case yaml.MappingNode:
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key, value := node.Content[index], node.Content[index+1]
+			if key.Kind == yaml.ScalarNode && isSourceReferenceKey(key.Value) {
+				updated, valueChanged, remove := repairReferenceValue(value, changes)
+				if !valueChanged {
+					continue
+				}
+				changed = true
+				if remove {
+					node.Content = append(node.Content[:index], node.Content[index+2:]...)
+					index -= 2
+					continue
+				}
+				node.Content[index+1] = updated
+				continue
+			}
+			if repairReferenceNode(value, changes) {
+				changed = true
+			}
+		}
+	case yaml.SequenceNode:
+		for _, child := range node.Content {
+			if repairReferenceNode(child, changes) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func isSourceReferenceKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "sourcepaths", "source_paths", "testpaths", "test_paths", "verificationpaths", "verification_paths":
+		return true
+	default:
+		return false
+	}
+}
+
+func repairReferenceValue(node *yaml.Node, changes map[string]string) (*yaml.Node, bool, bool) {
+	if node == nil {
+		return node, false, false
+	}
+	if node.Kind == yaml.ScalarNode {
+		replacement, ok := changes[normalizeRelativePath(node.Value)]
+		if !ok {
+			return node, false, false
+		}
+		if replacement == "" {
+			return nil, true, true
+		}
+		updated := *node
+		updated.Value = replacement
+		return &updated, true, false
+	}
+	if node.Kind != yaml.SequenceNode {
+		return node, false, false
+	}
+	content := make([]*yaml.Node, 0, len(node.Content))
+	changed := false
+	for _, item := range node.Content {
+		if item.Kind == yaml.ScalarNode {
+			if replacement, ok := changes[normalizeRelativePath(item.Value)]; ok {
+				changed = true
+				if replacement == "" {
+					continue
+				}
+				updated := *item
+				updated.Value = replacement
+				content = append(content, &updated)
+				continue
+			}
+		}
+		content = append(content, item)
+	}
+	if changed {
+		updated := *node
+		updated.Content = content
+		return &updated, true, false
+	}
+	return node, false, false
+}
+
+func containsRemovedSourcePath(content string, changes []wikicompiler.SourcePathChange) bool {
+	content = strings.ReplaceAll(content, "\\", "/")
+	for _, change := range changes {
+		path := normalizeRelativePath(change.From)
+		if path == "" {
+			continue
+		}
+		for offset := 0; offset < len(content); {
+			index := strings.Index(content[offset:], path)
+			if index < 0 {
+				break
+			}
+			index += offset
+			end := index + len(path)
+			leftBoundary := index == 0 || !isPathCharacter(content[index-1])
+			rightBoundary := end == len(content) || !isPathCharacter(content[end])
+			if leftBoundary && rightBoundary {
+				return true
+			}
+			offset = end
+		}
+	}
+	return false
+}
+
+func isPathCharacter(value byte) bool {
+	return value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' ||
+		value >= '0' && value <= '9' || strings.ContainsRune("/\\._-", rune(value))
 }
 
 func DeterministicProposalID(projectID, branch, baseRevision, targetRevision, profileHash, compilerVersion string) string {

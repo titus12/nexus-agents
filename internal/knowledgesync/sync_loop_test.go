@@ -241,10 +241,12 @@ func TestCompileInputUsesProfileTimeoutForInitialize(t *testing.T) {
 	}
 }
 
-func TestDeltaWithDeletedIncludedFileFailsFast(t *testing.T) {
+func TestDeltaWithDeletedIncludedFileFallsBackToFullManifest(t *testing.T) {
 	profile := deltaProfile()
 	project, _, service, compiler, _ := seedBaseline(t, profile, map[string]string{
-		"cmd/server/deleted.go": "package main\n",
+		"cmd/server/deleted.go":   "package main\n",
+		"cmd/server/survivor.go":  "package main\n",
+		"cmd/server/unrelated.go": "package main\n",
 	})
 	if err := os.Remove(filepath.Join(project, "cmd/server/deleted.go")); err != nil {
 		t.Fatal(err)
@@ -252,14 +254,87 @@ func TestDeltaWithDeletedIncludedFileFailsFast(t *testing.T) {
 	runGit(t, project, "add", "-A")
 	runGit(t, project, "commit", "-m", "delete")
 
-	_, err := service.CheckAndEnrich(context.Background(), InitializeRequest{
+	result, err := service.CheckAndEnrich(context.Background(), InitializeRequest{
 		ProjectRequest: ProjectRequest{ProjectID: "p1", ProjectRoot: project},
 	})
-	if err == nil || !strings.Contains(err.Error(), "deleted or renamed") {
-		t.Fatalf("err = %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if compiler.updateCalls != 0 {
-		t.Fatalf("compiler should not run for deleted included files, calls=%d", compiler.updateCalls)
+	if compiler.updateCalls != 1 || result.Proposal == nil {
+		t.Fatalf("updateCalls=%d result=%#v", compiler.updateCalls, result)
+	}
+	manifest := map[string]bool{}
+	for _, path := range compiler.lastInput.ScanManifest {
+		manifest[path] = true
+	}
+	if !manifest["cmd/server/survivor.go"] || !manifest["cmd/server/unrelated.go"] || manifest["cmd/server/deleted.go"] {
+		t.Fatalf("full repair manifest = %#v", compiler.lastInput.ScanManifest)
+	}
+	if !compiler.lastInput.RestrictToManifest || len(compiler.lastInput.SourceChanges) != 1 ||
+		compiler.lastInput.SourceChanges[0].From != "cmd/server/deleted.go" || compiler.lastInput.SourceChanges[0].To != "" {
+		t.Fatalf("repair context = %#v", compiler.lastInput)
+	}
+	var metadata struct {
+		ManifestMode string `json:"manifestMode"`
+	}
+	if err := json.Unmarshal(result.Run.Metadata, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.ManifestMode != "full_deleted_included" {
+		t.Fatalf("manifest mode = %q", metadata.ManifestMode)
+	}
+}
+
+func TestDeltaWithDeletedIncludedFileScopesRepairToChangedAndReferencedFiles(t *testing.T) {
+	profile := deltaProfile()
+	project, _, service, compiler, _ := seedBaseline(t, profile, map[string]string{
+		"cmd/server/deleted.go":                         "package main\n",
+		"cmd/server/survivor.go":                        "package main\n",
+		"cmd/server/survivor_test.go":                   "package main\n",
+		"cmd/server/changed.go":                         "package main\n",
+		"cmd/server/unrelated.go":                       "package main\n",
+		"KnowledgeBase/project/domains/server/index.md": "---\ntype: Domain\ntitle: Server\nsourcePaths:\n  - cmd/server/deleted.go\n  - cmd/server/survivor.go\nopenwiki:\n  test_paths: [cmd/server/deleted.go, cmd/server/survivor_test.go]\n---\n# Server\n",
+	})
+	if err := os.Remove(filepath.Join(project, "cmd/server/deleted.go")); err != nil {
+		t.Fatal(err)
+	}
+	commitChanged(t, project, map[string]string{"cmd/server/changed.go": "package main\n// changed\n"})
+
+	result, err := service.CheckAndEnrich(context.Background(), InitializeRequest{
+		ProjectRequest: ProjectRequest{ProjectID: "p1", ProjectRoot: project},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compiler.updateCalls != 1 || result.Proposal == nil {
+		t.Fatalf("updateCalls=%d result=%#v", compiler.updateCalls, result)
+	}
+	manifest := pathSet(compiler.lastInput.ScanManifest)
+	for _, required := range []string{"cmd/server/changed.go", "cmd/server/survivor.go", "cmd/server/survivor_test.go"} {
+		if !manifest[required] {
+			t.Errorf("required changed or referenced source %q missing from scoped manifest: %#v", required, compiler.lastInput.ScanManifest)
+		}
+	}
+	for _, excluded := range []string{"cmd/server/deleted.go", "cmd/server/unrelated.go"} {
+		if manifest[excluded] {
+			t.Errorf("unaffected or deleted source %q entered scoped manifest: %#v", excluded, compiler.lastInput.ScanManifest)
+		}
+	}
+	if len(compiler.lastInput.ScanManifest) != 3 {
+		t.Fatalf("scoped manifest should include only 3 changed/referenced files, got %#v", compiler.lastInput.ScanManifest)
+	}
+	if len(compiler.lastInput.SourceChanges) != 1 || compiler.lastInput.SourceChanges[0].From != "cmd/server/deleted.go" || compiler.lastInput.SourceChanges[0].To != "" {
+		t.Fatalf("repair context = %#v", compiler.lastInput.SourceChanges)
+	}
+	var metadata struct {
+		ManifestMode  string `json:"manifestMode"`
+		ManifestFiles int    `json:"manifestFiles"`
+	}
+	if err := json.Unmarshal(result.Run.Metadata, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.ManifestMode != "delta_deleted_included_scoped" || metadata.ManifestFiles != 3 {
+		t.Fatalf("metadata = %#v", metadata)
 	}
 }
 

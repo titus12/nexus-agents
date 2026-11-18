@@ -142,18 +142,29 @@ func (o *OpenWiki) compileByDomain(ctx context.Context, input CompileInput, work
 	if err := removeStrayDomains(workspace.RepositoryRoot, plan); err != nil {
 		return GeneratedBundle{}, err
 	}
-	if err := dedupeDomainAliases(workspace.RepositoryRoot, plan); err != nil {
-		return GeneratedBundle{}, err
+	if !input.Navigation {
+		if err := dedupeDomainAliases(workspace.RepositoryRoot, plan); err != nil {
+			return GeneratedBundle{}, err
+		}
 	}
 	files, warnings, err := ReadAndNormalizeOpenWiki(workspace.RepositoryRoot, input.KnowledgeRoot)
 	if err != nil {
 		return GeneratedBundle{}, err
 	}
-	if thin := thinDomainPaths(files, input.KnowledgeRoot); len(thin) > 0 {
-		return GeneratedBundle{}, fmt.Errorf("OpenWiki produced thin Domain pages: %s", strings.Join(thin, ", "))
-	}
-	if missing := domainAliasRepairPaths(files, input.KnowledgeRoot); len(missing) > 0 {
-		return GeneratedBundle{}, fmt.Errorf("OpenWiki produced Domain pages without bilingual routing aliases: %s", strings.Join(missing, ", "))
+	if input.Navigation {
+		if problems := navigationProblems(files, workspace.RepositoryRoot, input.KnowledgeRoot, "", input.ScanManifest); len(problems) > 0 {
+			return GeneratedBundle{}, fmt.Errorf("OpenWiki navigation is invalid: %s", strings.Join(problems, "; "))
+		}
+		if err := renderNavigationFiles(files, input.KnowledgeRoot); err != nil {
+			return GeneratedBundle{}, err
+		}
+	} else {
+		if thin := thinDomainPaths(files, input.KnowledgeRoot); len(thin) > 0 {
+			return GeneratedBundle{}, fmt.Errorf("OpenWiki produced thin Domain pages: %s", strings.Join(thin, ", "))
+		}
+		if missing := domainAliasRepairPaths(files, input.KnowledgeRoot); len(missing) > 0 {
+			return GeneratedBundle{}, fmt.Errorf("OpenWiki produced Domain pages without bilingual routing aliases: %s", strings.Join(missing, ", "))
+		}
 	}
 	paths := make([]string, 0, len(files))
 	for relative := range files {
@@ -165,7 +176,7 @@ func (o *OpenWiki) compileByDomain(ctx context.Context, input CompileInput, work
 		workspaceRoot = workspace.Root
 	}
 	return GeneratedBundle{
-		Files: files, Paths: paths, Compiler: "openwiki", Version: expectedVersion,
+		Navigation: input.Navigation, Files: files, Paths: paths, Compiler: "openwiki", Version: expectedVersion,
 		WorkspaceRoot: workspaceRoot, Output: bounded(strings.Join(output, "\n"), 16000), Warnings: warnings,
 	}, nil
 }
@@ -178,7 +189,11 @@ func (o *OpenWiki) planDomains(ctx context.Context, input CompileInput, workspac
 	timeout := firstPositive(input.Timeout, defaultPlanTimeout)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := o.Runner.Run(runCtx, workspace.RepositoryRoot, input.Environment, "openwiki", "code", "--update", "--print", planPrompt())
+	prompt := planPrompt()
+	if input.Navigation {
+		prompt = "Plan navigation. Read the Step 1 contract in openwiki/INSTRUCTIONS.md, then write only openwiki/PLAN.json."
+	}
+	result, err := o.Runner.Run(runCtx, workspace.RepositoryRoot, input.Environment, "openwiki", openWikiCodeArgs(input.Model, "--update", prompt)...)
 	if err != nil {
 		if runCtx.Err() == context.DeadlineExceeded {
 			return domainPlan{}, fmt.Errorf("OpenWiki domain planning timed out after %s: %s", timeout, commandFailureOutput(result, input.Environment))
@@ -191,7 +206,11 @@ func (o *OpenWiki) planDomains(ctx context.Context, input CompileInput, workspac
 		return domainPlan{}, fmt.Errorf("OpenWiki did not write openwiki/PLAN.json: %s", commandFailureOutput(result, input.Environment))
 	}
 	_ = os.Remove(planPath)
-	plan, err := parseDomainPlan(data, input.ScanManifest)
+	parse := parseDomainPlan
+	if input.Navigation {
+		parse = parseNavigationPlan
+	}
+	plan, err := parse(data, input.ScanManifest)
 	if err != nil {
 		return domainPlan{}, err
 	}
@@ -212,7 +231,11 @@ func (o *OpenWiki) generateDomain(ctx context.Context, input CompileInput, works
 	timeout := firstPositive(input.ModuleTimeout, input.Timeout, defaultDomainTimeout)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := o.runWithRetry(ctx, runCtx, input, workspace, domainPrompt(plan, domain, input.Language))
+	prompt := domainPrompt(plan, domain, input.Language)
+	if input.Navigation {
+		prompt = "Follow the source navigation contract in openwiki/INSTRUCTIONS.md. Write only the navigation frontmatter for this feature at openwiki/domains/" + domain.Slug + "/domain.md."
+	}
+	result, err := o.runWithRetry(ctx, runCtx, input, workspace, prompt)
 	if err != nil {
 		return "", describeRunFailure(ctx, runCtx, timeout, "", result, err, input.Environment)
 	}
@@ -227,7 +250,11 @@ func (o *OpenWiki) generateDomain(ctx context.Context, input CompileInput, works
 	if problems.isEmpty() {
 		return stdout, nil
 	}
-	repair, err := o.runWithRetry(ctx, runCtx, input, workspace, domainRepairPrompt(problems.thin, problems.aliases, input.Language)+domainStructureRepairPrompt(problems.structure))
+	repairPrompt := domainRepairPrompt(problems.thin, problems.aliases, input.Language) + domainStructureRepairPrompt(problems.structure)
+	if input.Navigation {
+		repairPrompt = navigationRepairPrompt(problems.navigation)
+	}
+	repair, err := o.runWithRetry(ctx, runCtx, input, workspace, repairPrompt)
 	if err != nil {
 		return "", describeRunFailure(ctx, runCtx, timeout, " while repairing Domain output", repair, err, input.Environment)
 	}
@@ -255,7 +282,7 @@ func (o *OpenWiki) runWithRetry(ctx, runCtx context.Context, input CompileInput,
 	var err error
 	for attempt := 0; attempt <= maxTransientRetries; attempt++ {
 		staggerStart(runCtx)
-		result, err = o.Runner.Run(runCtx, workspace.RepositoryRoot, input.Environment, "openwiki", "code", "--update", "--print", prompt)
+		result, err = o.Runner.Run(runCtx, workspace.RepositoryRoot, input.Environment, "openwiki", openWikiCodeArgs(input.Model, "--update", prompt)...)
 		if err == nil || runCtx.Err() != nil || ctx.Err() != nil || attempt == maxTransientRetries || !isTransientRunFailure(result, err) {
 			return result, err
 		}
@@ -361,13 +388,14 @@ var requiredDomainSections = []string{
 }
 
 type domainIssues struct {
-	thin      []string
-	aliases   []string
-	structure []string
+	thin       []string
+	aliases    []string
+	structure  []string
+	navigation []string
 }
 
 func (d domainIssues) isEmpty() bool {
-	return len(d.thin) == 0 && len(d.aliases) == 0 && len(d.structure) == 0
+	return len(d.thin) == 0 && len(d.aliases) == 0 && len(d.structure) == 0 && len(d.navigation) == 0
 }
 
 // missingDomainSections returns the required headings absent from body, matching
@@ -435,6 +463,9 @@ func (d domainIssues) describe() string {
 	if len(d.structure) > 0 {
 		parts = append(parts, "missing required sections: "+strings.Join(d.structure, " | "))
 	}
+	if len(d.navigation) > 0 {
+		parts = append(parts, "invalid navigation: "+strings.Join(d.navigation, " | "))
+	}
 	return strings.Join(parts, "; ")
 }
 
@@ -445,6 +476,13 @@ func (o *OpenWiki) domainProblems(workspace Workspace, input CompileInput, domai
 	}
 	marker := "/domains/" + domain.Slug + "/"
 	var issues domainIssues
+	if input.Navigation {
+		issues.navigation = navigationProblems(files, workspace.RepositoryRoot, input.KnowledgeRoot, marker, input.ScanManifest)
+		if !domainPageExists(files, marker) {
+			return domainIssues{}, fmt.Errorf("OpenWiki did not write the navigation page for %s", domain.Slug)
+		}
+		return issues, nil
+	}
 	for _, path := range thinDomainPaths(files, input.KnowledgeRoot) {
 		if strings.Contains(path, marker) {
 			issues.thin = append(issues.thin, path)
@@ -584,7 +622,10 @@ func newDomainCache(input CompileInput, version string) domainCache {
 	topics := append([]string(nil), input.RequiredTopics...)
 	sort.Strings(topics)
 	digest := sha256.New()
-	for _, part := range []string{version, domainContractVersion, input.Revision, input.Language, input.AdditionalInstructions, strings.Join(topics, "\n"), strings.Join(manifest, "\n")} {
+	if input.Navigation {
+		digest.Write([]byte(navigationContractVersion + "\x00"))
+	}
+	for _, part := range []string{version, domainContractVersion, input.Revision, input.Language, input.Model, input.AdditionalInstructions, strings.Join(topics, "\n"), strings.Join(manifest, "\n")} {
 		digest.Write([]byte(part))
 		digest.Write([]byte{0})
 	}

@@ -236,7 +236,11 @@ instructions:
     - knowledgebase
     - templates
     - workflow
-  additional: ""
+  additional: >-
+    Treat tests as executable evidence and verification guidance, not as a parallel
+    knowledge corpus. Reference only a small set of directly relevant contract or
+    regression tests; do not reproduce test code or list every test method. Do not
+    infer production behavior from tests when current source or contracts disagree.
 codeGraph:
   enabled: true
   impactDepth: 2

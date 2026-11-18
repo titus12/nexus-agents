@@ -178,6 +178,17 @@ export type KnowledgeContextItem = {
   snippet?: string;
 };
 
+export type KnowledgeDirectoryResult = {
+  query: string;
+  entries: Array<{
+    title: string;
+    projectId: string;
+    scope: "project" | "global" | "document";
+    relationId?: string;
+    targets: Array<{ projectId: string; path: string; symbol?: string; kind: string; purpose?: string; date?: string; status?: string }>;
+  }>;
+};
+
 export type KnowledgeRetrievalResult = {
   query: string;
   mode: string;
@@ -648,6 +659,8 @@ export type KnowledgeSyncRun = {
   id: string;
   projectId: string;
   kind: string;
+  trigger?: "manual" | "scheduled";
+  requestedModel?: string;
   status: string;
   stage?: string;
   stageMessage?: string;
@@ -678,6 +691,8 @@ export type KnowledgeProposalChange = {
 };
 
 export type KnowledgeProposal = {
+  directory?: boolean;
+  requestedModel?: string;
   id: string;
   projectId: string;
   projectRoot: string;

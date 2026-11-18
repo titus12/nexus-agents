@@ -136,6 +136,7 @@ func newServerWithOptions(store *catalog.Store, infrastructure *catalog.Infrastr
 
 type knowledgeSyncOperationInput struct {
 	Mode               string                            `json:"mode"`
+	ModelID            string                            `json:"modelId,omitempty"`
 	ExternalReferences []knowledgesync.ExternalReference `json:"externalReferences,omitempty"`
 }
 
@@ -1039,6 +1040,7 @@ func (s *Server) handleProjectKnowledgePath(w http.ResponseWriter, r *http.Reque
 		request := knowledgesync.InitializeRequest{
 			ProjectRequest: knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot},
 			Mode:           input.Mode, ExternalReferences: input.ExternalReferences,
+			ModelID: strings.TrimSpace(input.ModelID),
 		}
 		var result knowledgesync.SyncResult
 		var err error
@@ -1082,6 +1084,10 @@ func (s *Server) handleProjectKnowledgePath(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, runs)
 	case "proposals":
 		s.handleProjectKnowledgeProposals(w, r, projectID, projectRoot, parts[1:])
+	case "directory":
+		s.handleKnowledgeDirectory(w, r, projectID)
+	case "global-relations":
+		s.handleGlobalKnowledgeRelations(w, r, projectID)
 	case "retrieve":
 		if !allowMethods(w, r, http.MethodGet) {
 			return

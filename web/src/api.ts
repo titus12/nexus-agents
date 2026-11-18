@@ -2,6 +2,7 @@ import type {
   BootstrapData,
   CodeGraphSetup,
   InfrastructureItem,
+  KnowledgeDirectoryResult,
   KnowledgeExportData,
   KnowledgeExportManifest,
   KnowledgeGraphSyncResponse,
@@ -152,6 +153,11 @@ export function fetchProjectKnowledgeMaintenance(projectId: string): Promise<Kno
   return fetchJSON<KnowledgeMaintenanceReport>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/maintenance`);
 }
 
+export function findKnowledgeDirectory(projectId: string, query: string): Promise<KnowledgeDirectoryResult> {
+  const params = new URLSearchParams({ q: query });
+  return fetchJSON<KnowledgeDirectoryResult>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/directory?${params}`);
+}
+
 export function fetchKnowledgeSyncProfile(projectId: string): Promise<KnowledgeSyncProfileResponse> {
   return fetchJSON<KnowledgeSyncProfileResponse>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/sync-profile`);
 }
@@ -175,7 +181,7 @@ export function discoverKnowledgePolicy(projectId: string): Promise<KnowledgeDis
 
 export function initializeKnowledgePreview(
   projectId: string,
-  input: { mode?: string; externalReferences?: Array<{ url: string; kind?: string }> } = {},
+  input: { mode?: string; modelId?: string; externalReferences?: Array<{ url: string; kind?: string }> } = {},
 ): Promise<KnowledgeSyncResult> {
   return fetchJSON<KnowledgeSyncResult>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/initialize-preview`, {
     method: "POST",

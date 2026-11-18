@@ -35,7 +35,7 @@ Read the authoritative source instead of copying its content into this file.
 - Define Codex roles only in `.codex/agents/`.
 - Do not duplicate role prompts, model choices, or long task procedures here.
 - Use subagents, parallel execution, or delegation only when the user explicitly requests it.
-- Codex does not auto-load `.claude/rules/`. The main session must read the rule files that apply to the task by explicit path before changing code (for example `.claude/rules/coding.md` plus the language file (`go-coding.md`, `unity-coding.md`, or `dotnet-coding.md`) for code changes, `.claude/rules/test-driven-change.md` for any code change); a role, if the project defines one, does the same.
+- Codex does not auto-load `.claude/rules/`. The main session must read the rule files that apply to the task by explicit path before changing code (for example `.claude/rules/coding.md` plus the single language file selected by the imported project type (`go-coding.md`, `unity-coding.md`, or `dotnet-coding.md`) for code changes, and `.claude/rules/test-driven-change.md` for any code change); a role, if the project defines one, does the same.
 - The template library ships no role agents; roles are project-private and live in `.codex/agents/`.
 - Keep model-routing and provider configuration outside project-local role documentation unless the project explicitly owns that configuration.
 
@@ -65,8 +65,10 @@ Read the authoritative source instead of copying its content into this file.
   `$nexus-knowledge-retrieval` with the task or question. Nexus resolves the
   current Project and Project Group automatically; do not ask the user for
   `projectId`, `groupId`, or `scope`.
-- Treat the returned Approved KnowledgeBase content as stable guidance, then use
-  CodeGraph or precise source inspection to verify live code facts.
+- Start with the first relevant source, document or test in the returned
+  directory. Follow more entries only as needed and verify facts in the files.
+- At task close, check for newly verified cross-project relationships and use
+  the retrieval skill's maintenance steps when the task authorizes the update.
 
 ## Test-Driven Change Baseline
 

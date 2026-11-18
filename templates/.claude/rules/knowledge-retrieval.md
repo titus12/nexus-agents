@@ -1,31 +1,11 @@
-# Nexus 知识检索规范
+# Nexus 知识目录
 
-访问项目 `KnowledgeBase` 或开始依赖项目业务知识的实现、调试、审查、设计前，必须先使用 Nexus 知识检索；不得先在本地浏览 `KnowledgeBase`。
-
-## 必须调用
-
-在仓库根目录运行检索客户端，将任务标题或检索问题作为 `--query`：
+在项目仓库根目录用当前问题查询知识目录，再开始依赖项目知识的代码探索、实现、调试或审查。
 
 ```text
 node .agents/skills/nexus-knowledge-retrieval/find-knowledge.mjs --query "<任务或问题>"
 ```
 
-- 客户端按本地仓库路径解析 Nexus Project，并由 Nexus 推断所属 Project Group；不得传入或询问 `projectId`、`groupId`、`scope`。
-- 客户端使用 `context` 模式和 `6000` 个最大 Token，输出 `loadedKnowledgeMarkdown`。
-- 当前仓库未导入 Nexus 时，停止并请用户先导入，不得改为本地浏览 `KnowledgeBase`。
+Nexus 解析当前项目和相关项目，返回按问题排序的源码、文档和测试入口。先读最相关的入口，根据找到的证据决定再查哪些文件。没有命中时，用源码搜索继续；服务不可用时说明原因。以实际读到的源码、契约和原始文档为依据。
 
-## 前置门禁
-
-- 不得因智能体已了解项目而跳过检索。
-- 不得在检索前手动浏览 `KnowledgeBase` 并猜测相关文件。
-- 不得以 grep、CodeGraph 或源码搜索替代检索；检索完成后，才可将它们用于核实代码事实。
-- 实施类任务在检索成功或已报告回退前，不得规划或实现。
-
-## 检索结果
-
-- 将返回的 `loadedKnowledgeMarkdown` 作为权威知识上下文，并在最终回复中说明依据了哪些已加载知识。
-- 返回 `degraded=true` 时，向用户报告降级原因。
-
-## 回退
-
-检索不可用时，向用户报告具体错误，再以本地知识库路由作为回退，并说明该回退已发生。
+任务收尾时，如果确认了一个下次仍有用的跨项目入口，按 [检索 skill](../../.agents/skills/nexus-knowledge-retrieval/SKILL.md) 检查已有记录和写入授权，再维护这一条关系。

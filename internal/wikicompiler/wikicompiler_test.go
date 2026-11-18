@@ -706,7 +706,9 @@ func TestOpenWikiModularGeneratesDomainsAndResumesFromCache(t *testing.T) {
 	input := CompileInput{
 		ProjectID: "p", RunID: "r1", ProjectRoot: project, Revision: "HEAD", DataRoot: dataRoot,
 		KnowledgeRoot: "KnowledgeBase/project", ScanManifest: []string{"a.go", "b.go"},
-		Progress: func(done, total int, message string) { messages = append(messages, fmt.Sprintf("%d/%d %s", done, total, message)) },
+		Progress: func(done, total int, message string) {
+			messages = append(messages, fmt.Sprintf("%d/%d %s", done, total, message))
+		},
 	}
 	if _, err := openWiki.Initialize(context.Background(), input); err == nil || !strings.Contains(err.Error(), "domain beta") || !strings.Contains(err.Error(), "upstream overloaded") {
 		t.Fatalf("expected a beta failure that keeps the command output, got %v", err)
@@ -839,6 +841,34 @@ func TestNormalizeRewritesRepositoryLinksForPromotedDomainPage(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("link %q missing from promoted page:\n%s", want, got)
 		}
+	}
+}
+
+func TestNormalizeRepairsPromotedDomainDirectoriesAndDropsLinksToExcludedPages(t *testing.T) {
+	root := t.TempDir()
+	page := modularDomainPageWithBody("SDK Integration Lifecycle", "集成生命周期", "SDK lifecycle", "# SDK Integration Lifecycle\n\nSee [domain resolution](../domain-resolution/), [quickstart](../../quickstart.md), and [support](mailto:help@example.com).\n\n<!-- openwiki: broken internal link [../../quickstart.md] file \"../../quickstart.md\" does not exist. Fix the href or restore the target, then delete this comment. -->\n")
+	writeFile(t, root, "openwiki/domains/sdk-integration-lifecycle/domain.md", page)
+	writeFile(t, root, "openwiki/domains/domain-resolution/domain.md", modularDomainPage("Domain Resolution", "域名解析", "domain resolution"))
+
+	files, warnings, err := ReadAndNormalizeOpenWiki(root, "KnowledgeBase/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(files["KnowledgeBase/project/domains/sdk-integration-lifecycle/index.md"])
+	if !strings.Contains(got, "[domain resolution](../domain-resolution/index.md)") {
+		t.Fatalf("domain directory link was not rewritten to its promoted index page:\n%s", got)
+	}
+	if !strings.Contains(got, "[support](mailto:help@example.com)") {
+		t.Fatalf("external URI link should remain unchanged:\n%s", got)
+	}
+	if !strings.Contains(got, "quickstart") || strings.Contains(got, "[quickstart](") || strings.Contains(got, "../../quickstart.md") {
+		t.Fatalf("excluded OpenWiki page link should retain its label without a dangling target:\n%s", got)
+	}
+	if strings.Contains(got, "openwiki: broken internal link") {
+		t.Fatalf("OpenWiki diagnostic comment should not leak into promoted knowledge:\n%s", got)
+	}
+	if !strings.Contains(strings.Join(warnings, "\n"), "../../quickstart.md") {
+		t.Fatalf("removed target should be surfaced for review in proposal warnings, got: %#v", warnings)
 	}
 }
 

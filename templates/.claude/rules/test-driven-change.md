@@ -29,6 +29,15 @@ For every code-changing task:
 6. Reuse established project patterns and dependencies. Do not introduce a
    public API, configuration item, or third-party dependency unless the task
    explicitly requires it.
+7. If, while implementing, a small adjustment to the confirmed design would
+   significantly reduce code complexity (fewer branches, states, duplicated
+   logic, or boundary risks), pause that part and report to the user:
+   - the functional difference (behavior, boundaries, or external contract
+     that would change);
+   - the complexity benefit (which code or branches would be avoided).
+
+   Keep implementing the confirmed design until the user approves the change;
+   do not adjust the design unilaterally.
 
 ## Change classification
 

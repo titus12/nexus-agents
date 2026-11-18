@@ -2542,6 +2542,16 @@ tr:last-child td { border-bottom: none; }
   gap: 8px;
 }
 
+.knowledge-run-details > summary {
+  padding: 8px 0;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.knowledge-run-reason {
+  grid-column: 1 / -1;
+}
+
 .knowledge-policy-row,
 .knowledge-run-row {
   display: grid;

@@ -59,6 +59,7 @@ type Service struct {
 	exportRoot            func(projectID string) string
 	knowledgeGraph        knowledgegraph.SyncCoordinator
 	mu                    sync.Mutex
+	globalKnowledgeMu     sync.Mutex
 	running               map[string]bool
 	openWikiProjectID     string
 	activeInitializations map[string]*activeInitialization
@@ -78,9 +79,12 @@ type ProjectRequest struct {
 type InitializeRequest struct {
 	ProjectRequest
 	Mode               string              `json:"mode"`
+	ModelID            string              `json:"modelId,omitempty"`
 	ExternalReferences []ExternalReference `json:"externalReferences"`
 	Scheduled          bool                `json:"-"`
 }
+
+const defaultOpenWikiModelID = "gpt-6-luna"
 
 type SyncResult struct {
 	State    KnowledgeSyncState `json:"state"`
@@ -290,6 +294,57 @@ func filterPathList(paths []string, allowed map[string]bool) []string {
 	return uniquePathList(result)
 }
 
+func scopedDeletedSourceManifest(existing map[string][]byte, changes []wikicompiler.SourcePathChange, included map[string]bool, changedPaths []string) ([]string, bool) {
+	if len(existing) == 0 || len(changes) == 0 {
+		return nil, false
+	}
+
+	referencedChanges := make([]bool, len(changes))
+	manifest := append([]string(nil), changedPaths...)
+	supportingPaths := 0
+	for relative, content := range existing {
+		relative = normalizeRelativePath(relative)
+		if !isDomainKnowledgeDocument(relative) {
+			continue
+		}
+		for index, change := range changes {
+			if !containsRemovedSourcePath(string(content), []wikicompiler.SourcePathChange{change}) {
+				continue
+			}
+			referencedChanges[index] = true
+			liveReferences := 0
+			for _, sourcePath := range sourceReferencePaths(content) {
+				if included[sourcePath] {
+					manifest = append(manifest, sourcePath)
+					liveReferences++
+				}
+			}
+			if liveReferences == 0 {
+				return nil, false
+			}
+			supportingPaths += liveReferences
+		}
+	}
+	for _, referenced := range referencedChanges {
+		if !referenced {
+			return nil, false
+		}
+	}
+	if supportingPaths == 0 {
+		return nil, false
+	}
+	return uniquePathList(manifest), true
+}
+
+func isDomainKnowledgeDocument(relative string) bool {
+	prefix := DefaultKnowledgeRoot + "/domains/"
+	if !strings.HasPrefix(relative, prefix) || !strings.EqualFold(filepath.Ext(relative), ".md") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(relative, prefix), "/")
+	return len(parts) >= 2 && parts[0] != "" && parts[len(parts)-1] != ""
+}
+
 func syncFailureBackoff(failures int) time.Duration {
 	switch failures {
 	case 1:
@@ -363,6 +418,16 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	if err := validateProjectRequest(request.ProjectRequest); err != nil {
 		return SyncResult{}, err
 	}
+	modelID := request.ModelID
+	switch modelID {
+	case "":
+		modelID = defaultOpenWikiModelID
+	case "local":
+		modelID = ""
+	case defaultOpenWikiModelID:
+	default:
+		return SyncResult{}, fmt.Errorf("unsupported OpenWiki model override %q", request.ModelID)
+	}
 	if len(request.ExternalReferences) > MaxExternalReferences {
 		return SyncResult{}, fmt.Errorf("external references exceed %d", MaxExternalReferences)
 	}
@@ -376,7 +441,8 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 		ProjectID: request.ProjectID,
 		Kind:      runKind,
 		Status:    "running", Stage: StagePreparing, Progress: 2,
-		StartedAt: started.Format(time.RFC3339), UpdatedAt: started.Format(time.RFC3339), Warnings: []string{},
+		RequestedModel: modelID,
+		StartedAt:      started.Format(time.RFC3339), UpdatedAt: started.Format(time.RFC3339), Warnings: []string{},
 	}
 	if !request.Scheduled {
 		if update {
@@ -461,6 +527,17 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	includedAll := IncludedPaths(profile, allPaths)
 	includedSet := pathSet(includedAll)
 	baseRevision := state.LastProcessedCommit
+	var existingKnowledge map[string][]byte
+	if update {
+		if request.Scheduled {
+			existingKnowledge, err = readCommittedExistingKnowledge(ctx, s.git, request.ProjectRoot, gitState.Head)
+		} else {
+			existingKnowledge, err = readExistingKnowledge(request.ProjectRoot)
+		}
+		if err != nil {
+			return SyncResult{}, err
+		}
+	}
 
 	manifestMode := "full"
 	manifestLimit := profile.Scan.Limits.MaxFilesPerRun
@@ -468,6 +545,11 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	changedFiles := 0
 	deltaFiles := 0
 	deltaChanged := []string(nil)
+	affectedNavigationPaths := []string(nil)
+	var exactRenames map[string]string
+	removedIncludedPaths := []string(nil)
+	sourcePathChanges := []wikicompiler.SourcePathChange(nil)
+	repairFallback := false
 	var impact CodeGraphImpact
 	impactAvailable := false
 	s.recordRunStage(&run, StagePreparingKnowledge, 38)
@@ -481,6 +563,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 		case diffErr != nil:
 			return SyncResult{}, diffErr
 		default:
+			exactRenames = exactNavigationRenames(changes, includedSet)
 			manifestMode = "delta"
 			manifestLimit = profile.Scan.Limits.MaxFilesPerUpdate
 			if manifestLimit <= 0 {
@@ -491,7 +574,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 				if strings.HasPrefix(change.Status, "D") {
 					deletedPaths = append(deletedPaths, change.Path)
 				}
-				if strings.HasPrefix(change.Status, "R") || strings.HasPrefix(change.Status, "C") {
+				if strings.HasPrefix(change.Status, "R") {
 					deletedPaths = append(deletedPaths, change.OldPath)
 				}
 			}
@@ -502,17 +585,54 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 					deletedCandidates = append(deletedCandidates, deletedPath)
 				}
 			}
-			if deletedIncluded := IncludedPaths(profile, deletedCandidates); len(deletedIncluded) > 0 {
-				return SyncResult{}, fmt.Errorf("delta contains %d deleted or renamed included files; run a full enrichment to refresh their knowledge", len(deletedIncluded))
-			}
+			removedIncludedPaths = IncludedPaths(profile, deletedCandidates)
 			for _, change := range changes {
 				if includedSet[change.Path] {
 					deltaChanged = append(deltaChanged, change.Path)
 				}
 			}
 			deltaChanged = uniquePathList(deltaChanged)
-			changedFiles = len(deltaChanged)
-			if changedFiles == 0 {
+			if len(removedIncludedPaths) > 0 {
+				repairFallback = true
+				changedFiles = len(removedIncludedPaths) + len(deltaChanged)
+				removedSet := pathSet(removedIncludedPaths)
+				renameTargets := make(map[string]string)
+				for _, change := range changes {
+					if strings.HasPrefix(change.Status, "R") && removedSet[change.OldPath] && includedSet[change.Path] {
+						renameTargets[change.OldPath] = change.Path
+					}
+				}
+				for _, oldPath := range removedIncludedPaths {
+					sourceChange := wikicompiler.SourcePathChange{From: oldPath}
+					sourceChange.To = renameTargets[oldPath]
+					sourcePathChanges = append(sourcePathChanges, sourceChange)
+				}
+				scopedManifest, canScope := scopedDeletedSourceManifest(existingKnowledge, sourcePathChanges, includedSet, deltaChanged)
+				updateLimit := profile.Scan.Limits.MaxFilesPerUpdate
+				if updateLimit <= 0 {
+					updateLimit = DefaultMaxFilesPerUpdate
+				}
+				if canScope && len(scopedManifest) <= updateLimit {
+					manifestMode = "delta_deleted_included_scoped"
+					manifestLimit = updateLimit
+					manifestCandidates = scopedManifest
+					run.Warnings = append(run.Warnings, fmt.Sprintf(
+						"%d deleted or renamed included paths detected; using a scoped manifest of %d changed and referenced source files.",
+						len(removedIncludedPaths), len(scopedManifest),
+					))
+				} else {
+					manifestMode = "full_deleted_included"
+					manifestLimit = profile.Scan.Limits.MaxFilesPerRun
+					manifestCandidates = includedAll
+					run.Warnings = append(run.Warnings, fmt.Sprintf(
+						"%d deleted or renamed included paths detected; using the full committed snapshot because affected KnowledgeBase references could not be safely scoped.",
+						len(removedIncludedPaths),
+					))
+				}
+			} else {
+				changedFiles = len(deltaChanged)
+			}
+			if !repairFallback && changedFiles == 0 {
 				now := time.Now().Format(time.RFC3339)
 				state.ProjectID = request.ProjectID
 				state.ProjectRoot = filepath.Clean(request.ProjectRoot)
@@ -540,11 +660,13 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 				_ = s.export(request.ProjectID, request.ProjectRoot)
 				return SyncResult{State: state, Run: run, Message: "No included source changes; knowledge baseline advanced."}, nil
 			}
-			if changedFiles > manifestLimit {
+			if strings.HasPrefix(manifestMode, "delta") && changedFiles > manifestLimit {
 				return SyncResult{}, fmt.Errorf("delta change set exceeds scan.limits.maxFilesPerUpdate (%d > %d); split the commit or raise the limit", changedFiles, manifestLimit)
 			}
-			manifestCandidates = deltaChanged
-			if !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
+			if !repairFallback {
+				manifestCandidates = deltaChanged
+			}
+			if !repairFallback && !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
 				s.recordRunStage(&run, StageAnalyzingCodeGraph, 45)
 				if resolvedImpact, impactErr := s.codeGraph.Impact(request.ProjectRoot, deltaChanged, profile.CodeGraph.ImpactDepth); impactErr == nil {
 					impact = resolvedImpact
@@ -561,7 +683,9 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 
 	manifest := []string(nil)
 	manifestDropped := 0
-	if manifestMode == "delta" {
+	if strings.HasPrefix(manifestMode, "delta") {
+		affectedNavigationPaths = append(append([]string{}, deltaChanged...), removedIncludedPaths...)
+		manifestCandidates = uniquePathList(append(manifestCandidates, affectedNavigationReferences(existingKnowledge, affectedNavigationPaths, includedSet)...))
 		manifest = append(manifest, deltaChanged...)
 		remaining := manifestLimit - len(manifest)
 		if remaining > 0 {
@@ -581,7 +705,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	}
 	if manifestDropped > 0 {
 		limitName := "scan.limits.maxFilesPerRun"
-		if manifestMode == "delta" {
+		if strings.HasPrefix(manifestMode, "delta") {
 			limitName = "scan.limits.maxFilesPerUpdate"
 		}
 		run.Warnings = append(run.Warnings, fmt.Sprintf("%s truncated the manifest: kept %d highest-priority files, dropped %d", limitName, len(manifest), manifestDropped))
@@ -618,10 +742,14 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	}
 	s.recordRunStage(&run, StagePreparingKnowledge, 58)
 	compileInput := wikicompiler.CompileInput{
-		ProjectID: request.ProjectID, RunID: run.ID, ProjectRoot: request.ProjectRoot,
+		Navigation:    true,
+		Model:         modelID,
+		AffectedPaths: affectedNavigationPaths,
+		ProjectID:     request.ProjectID, RunID: run.ID, ProjectRoot: request.ProjectRoot,
 		Revision: gitState.Head, DataRoot: s.store.Root, KnowledgeRoot: profile.Knowledge.Root,
 		Language: profile.Knowledge.Language, RequiredTopics: profile.Instructions.RequiredTopics,
 		AdditionalInstructions: profile.Instructions.Additional, ScanManifest: manifest,
+		SourceChanges: sourcePathChanges, RestrictToManifest: true, ExistingKnowledge: existingKnowledge,
 		ExternalSources: compilerExternal,
 		Timeout:         time.Duration(profile.OpenWiki.TimeoutMinutes) * time.Minute,
 		Progress: func(done, total int, message string) {
@@ -633,34 +761,53 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 			s.recordRunStage(&run, StageCompilingOpenWiki, progress)
 		},
 	}
-	if update {
-		if request.Scheduled {
-			compileInput.ExistingKnowledge, err = readCommittedExistingKnowledge(ctx, s.git, request.ProjectRoot, gitState.Head)
-		} else {
-			compileInput.ExistingKnowledge, err = readExistingKnowledge(request.ProjectRoot)
+	var generated wikicompiler.GeneratedBundle
+	navigationRepair := false
+	if len(exactRenames) > 0 {
+		repairedFiles, hasNavigation, repairErr := wikicompiler.RepairNavigationRenames(existingKnowledge, profile.Knowledge.Root, exactRenames)
+		if repairErr != nil {
+			return SyncResult{}, repairErr
 		}
-		if err != nil {
-			return SyncResult{}, err
+		if hasNavigation {
+			generated = wikicompiler.GeneratedBundle{Navigation: true, Files: repairedFiles, Version: profile.OpenWiki.Version}
+			navigationRepair = true
+			run.StageMessage = "已按 Git 等内容重命名修复导航路径"
 		}
 	}
-	var generated wikicompiler.GeneratedBundle
 	s.recordRunStage(&run, StageCompilingOpenWiki, 65)
-	if update {
-		generated, err = s.compiler.Update(ctx, compileInput)
+	if navigationRepair {
+		run.RequestedModel = ""
 	} else {
-		generated, err = s.compiler.Initialize(ctx, compileInput)
+		if update {
+			generated, err = s.compiler.Update(ctx, compileInput)
+		} else {
+			generated, err = s.compiler.Initialize(ctx, compileInput)
+		}
 	}
 	if err != nil {
 		return SyncResult{}, err
+	}
+	if generated.Navigation {
+		mergeNavigationIndex(generated.Files, existingKnowledge, profile.Knowledge.Root)
+	} else if repairFallback {
+		if generated.Files == nil {
+			generated.Files = make(map[string][]byte)
+		}
+		repairSourceReferenceMetadata(generated.Files, compileInput.ExistingKnowledge, sourcePathChanges)
 	}
 	s.recordRunStage(&run, StageValidatingProposal, 85)
 	if err := ensureKnowledgeScaffold(request.ProjectRoot, generated.Files); err != nil {
 		return SyncResult{}, err
 	}
 	wikicompiler.AnnotateProvenance(generated.Files, gitState.Head, generated.Version)
-	validation, err := validateGeneratedBundle(request.ProjectRoot, generated.Files)
-	if err != nil {
-		return SyncResult{}, err
+	var validation ProposalValidation
+	if generated.Navigation {
+		validation = validateNavigationBundle(request.ProjectRoot, generated.Files)
+	} else {
+		validation, err = validateGeneratedBundle(request.ProjectRoot, generated.Files)
+		if err != nil {
+			return SyncResult{}, err
+		}
 	}
 	profileHash, err := ProfileHash(profile)
 	if err != nil {
@@ -668,6 +815,17 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	}
 	evidence := []ProposalEvidence{
 		{Kind: "git", Source: request.ProjectRoot, Summary: fmt.Sprintf("%d tracked files selected for compilation", len(manifest)), Paths: manifest, Revision: gitState.Head},
+	}
+	if repairFallback {
+		removedPaths := make([]string, 0, len(sourcePathChanges))
+		for _, change := range sourcePathChanges {
+			removedPaths = append(removedPaths, change.From)
+		}
+		evidence = append(evidence, ProposalEvidence{
+			Kind: "git-source-repair", Source: "Git",
+			Summary: "A full committed snapshot was compiled to repair references to removed or renamed included sources.",
+			Paths:   removedPaths, Revision: gitState.Head,
+		})
 	}
 	if !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
 		evidence = append(evidence, ProposalEvidence{Kind: "codegraph", Source: "CodeGraph", Summary: inventory.CodeGraph, Revision: gitState.Head})
@@ -692,8 +850,28 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 		return SyncResult{}, err
 	}
 	proposal.Automatic = request.Scheduled
+	if generated.Navigation {
+		proposal.Directory = true
+		proposal.RequestedModel = run.RequestedModel
+		proposal.ID = DeterministicProposalID(request.ProjectID, gitState.Branch, state.LastProcessedCommit, gitState.Head, profileHash, generated.Version+"+directory-v2:"+proposal.RequestedModel)
+		changes := proposal.Changes[:0]
+		for _, change := range proposal.Changes {
+			// An incremental generation does not authorize deprecating absent pages.
+			if change.Action == "deprecate" {
+				continue
+			}
+			if request.Scheduled && !navigationRepair {
+				change.Selected = false
+			}
+			changes = append(changes, change)
+		}
+		proposal.Changes = changes
+	} else if repairFallback {
+		selectStructuralRepairChanges(&proposal, sourcePathChanges)
+	}
 	proposal.Warnings = append(proposal.Warnings, generated.Warnings...)
 	proposal.Warnings = append(proposal.Warnings, run.Warnings...)
+	proposal.Validation.Warnings = append(proposal.Validation.Warnings, generated.Warnings...)
 	if active != nil {
 		active.commitMu.Lock()
 		commitLocked = true
@@ -803,8 +981,12 @@ func (s *Service) checkUpdatesLocked(ctx context.Context, request ProjectRequest
 	now := time.Now().Format(time.RFC3339)
 	run := SyncRun{
 		ID: newRunID(request.ProjectID, "check"), ProjectID: request.ProjectID, Kind: "check",
-		Branch: gitState.Branch, BaseRevision: state.LastProcessedCommit, TargetRevision: gitState.Head,
+		Trigger: "manual",
+		Branch:  gitState.Branch, BaseRevision: state.LastProcessedCommit, TargetRevision: gitState.Head,
 		Status: "succeeded", StartedAt: now, EndedAt: now, Warnings: []string{},
+	}
+	if scheduled {
+		run.Trigger = "scheduled"
 	}
 	invalidProposalAtCurrentHead := false
 	if state.PendingProposalID != "" {
@@ -1091,6 +1273,20 @@ func (s *Service) ApplyProposal(ctx context.Context, request ProjectRequest, pro
 	if err != nil {
 		return SyncResult{}, err
 	}
+	if proposal.Directory {
+		input.requireUnchanged = true
+		selected := pathSet(input.Paths)
+		files := map[string][]byte{}
+		for _, change := range proposal.Changes {
+			if !change.Applied && (input.Paths == nil || selected[change.Path]) {
+				files[change.Path] = []byte(change.After)
+			}
+		}
+		validation := validateNavigationBundle(request.ProjectRoot, files)
+		if !validation.Valid {
+			return SyncResult{}, fmt.Errorf("directory targets changed: %s", strings.Join(validation.Errors, "; "))
+		}
+	}
 	state, _ := s.store.LoadState(request.ProjectID)
 	state.Status = StatusApplying
 	_ = s.store.SaveState(state)
@@ -1102,9 +1298,13 @@ func (s *Service) ApplyProposal(ctx context.Context, request ProjectRequest, pro
 		log.Printf("[knowledge-sync] apply project=%s proposal=%s status=failed duration_ms=%d error=%q", request.ProjectID, proposalID, time.Since(started).Milliseconds(), boundedText(err.Error(), 500))
 		return SyncResult{}, err
 	}
-	report, err := knowledgebase.Validate(request.ProjectRoot)
-	if err != nil {
-		return SyncResult{}, err
+	warnings := []string{}
+	if !proposal.Directory {
+		report, err := knowledgebase.Validate(request.ProjectRoot)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		warnings = validationWarnings(report)
 	}
 	_ = s.export(request.ProjectID, request.ProjectRoot)
 	now := time.Now().Format(time.RFC3339)
@@ -1131,11 +1331,13 @@ func (s *Service) ApplyProposal(ctx context.Context, request ProjectRequest, pro
 		ID: newRunID(request.ProjectID, "apply"), ProjectID: request.ProjectID, Kind: "apply",
 		Status: "succeeded", Branch: applied.Branch, BaseRevision: applied.BaseRevision,
 		TargetRevision: applied.TargetRevision, ProposalID: applied.ID,
-		Warnings: validationWarnings(report), StartedAt: now, EndedAt: now,
+		Warnings: warnings, StartedAt: now, EndedAt: now,
 	}
 	_ = s.store.SaveRun(run)
 	log.Printf("[knowledge-sync] apply project=%s proposal=%s status=succeeded duration_ms=%d applied_paths=%d validation_warnings=%d", request.ProjectID, proposalID, time.Since(started).Milliseconds(), selectedProposalChangeCount(applied.Changes), len(run.Warnings))
-	s.queueKnowledgeGraphFromProject(request, applied.Branch, applied.TargetRevision)
+	if !proposal.Directory {
+		s.queueKnowledgeGraphFromProject(request, applied.Branch, applied.TargetRevision)
+	}
 	return SyncResult{State: state, Run: run, Proposal: &applied, Message: "Selected knowledge files were applied locally; review and commit them through the normal project PR flow."}, nil
 }
 
