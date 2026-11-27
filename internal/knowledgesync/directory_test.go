@@ -1,14 +1,61 @@
 package knowledgesync
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"nexus-agents/internal/knowledgebase"
 	"nexus-agents/internal/knowledgedirectory"
 )
+
+func TestMergeNavigationIndexPreservesExistingPagesAndRelocatesCollisions(t *testing.T) {
+	const knowledgeRoot = "KnowledgeBase/project"
+	fullPagePath := knowledgeRoot + "/domains/client-session-authentication/index.md"
+	overviewPath := knowledgeRoot + "/domains/project-network-quality-overview/index.md"
+	navigationPath := fullPagePath
+	fullPage := []byte("---\ntype: Domain\ntitle: Client Session Authentication\ndescription: Full authentication guide.\nresource: " + fullPagePath + "\ntags: [client-api]\ntimestamp: 2026-11-13T03:21:33Z\n---\n\n# Full authentication guide\n")
+	overview := []byte("---\ntype: Domain\ntitle: Project Network Quality Overview\ndescription: Project quality overview.\nresource: " + overviewPath + "\ntags: [project-overview]\ntimestamp: 2026-11-17T15:12:30Z\n---\n\n# Project overview\n")
+	navigation := []byte("---\ntype: Domain\ntitle: Client Session Authentication — Source Navigation\ndescription: Routes client authentication to source files.\nresource: " + navigationPath + "\ntags: [navigation]\nnavigation:\n  - title: Login\n    queries: [client login]\n    targets:\n      - kind: source\n        path: auth.go\n        symbol: Authenticate\n---\n\n# Client Session Authentication — Source Navigation\n")
+	generated := map[string][]byte{navigationPath: navigation}
+	fullPageSnapshot := append([]byte(nil), fullPage...)
+	existing := map[string][]byte{fullPagePath: append([]byte(nil), fullPage...), overviewPath: overview}
+
+	if err := mergeNavigationIndex(generated, existing, knowledgeRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := generated[fullPagePath]; ok {
+		t.Fatal("generated bundle should not overwrite the existing full page")
+	}
+	if !bytes.Equal(existing[fullPagePath], fullPageSnapshot) {
+		t.Fatal("existing full page was mutated")
+	}
+	if _, ok := generated[navigationPath]; ok {
+		t.Fatal("colliding navigation page retained its original destination")
+	}
+	relocatedPath := knowledgeRoot + "/domains/client-session-authentication-source-navigation/index.md"
+	if entries, err := knowledgedirectory.ParsePage(generated[relocatedPath]); err != nil || len(entries) != 1 {
+		t.Fatalf("relocated page = %s, %v", generated[relocatedPath], err)
+	}
+	metadata, _, ok := knowledgebase.ParseFrontmatter(string(generated[relocatedPath]))
+	if !ok || metadata.Resource != relocatedPath {
+		t.Fatalf("relocated page resource = %q, parsed = %v", metadata.Resource, ok)
+	}
+	index := string(generated[knowledgeRoot+"/index.md"])
+	for _, expected := range []string{
+		"domains/client-session-authentication/index.md",
+		"domains/client-session-authentication-source-navigation/index.md",
+		"domains/project-network-quality-overview/index.md",
+	} {
+		if !strings.Contains(index, expected) {
+			t.Fatalf("project index omitted %s: %s", expected, index)
+		}
+	}
+}
 
 func TestGlobalRelationsUpdateOneRecordAndEnforceLimit(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()

@@ -788,7 +788,9 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 		return SyncResult{}, err
 	}
 	if generated.Navigation {
-		mergeNavigationIndex(generated.Files, existingKnowledge, profile.Knowledge.Root)
+		if err := mergeNavigationIndex(generated.Files, existingKnowledge, profile.Knowledge.Root); err != nil {
+			return SyncResult{}, err
+		}
 	} else if repairFallback {
 		if generated.Files == nil {
 			generated.Files = make(map[string][]byte)

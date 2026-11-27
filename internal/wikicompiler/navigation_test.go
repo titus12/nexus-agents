@@ -10,8 +10,34 @@ import (
 	"testing"
 	"time"
 
+	"nexus-agents/internal/knowledgebase"
 	"nexus-agents/internal/knowledgedirectory"
 )
+
+func TestRenderedNavigationTitleIsDistinctAndRelocatable(t *testing.T) {
+	entries := []knowledgedirectory.Entry{{
+		Title:   "Sign in",
+		Queries: []string{"client login"},
+		Targets: []knowledgedirectory.Target{{Kind: "source", Path: "auth.go", Symbol: "Authenticate"}},
+	}}
+	page, err := renderNavigationPage("KnowledgeBase/project/domains/client-session-auth/index.md", "Client Session Authentication", "Routes client login", entries, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, _, ok := knowledgebase.ParseFrontmatter(string(page))
+	if !ok || metadata.Title != "Client Session Authentication — Source Navigation" {
+		t.Fatalf("navigation title = %q, parsed = %v", metadata.Title, ok)
+	}
+
+	relocated, err := RelocateNavigationPage(page, "KnowledgeBase/project/domains/client-session-auth-source-navigation/index.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, _, ok = knowledgebase.ParseFrontmatter(string(relocated))
+	if !ok || metadata.Title != "Client Session Authentication — Source Navigation" || metadata.Resource != "KnowledgeBase/project/domains/client-session-auth-source-navigation/index.md" {
+		t.Fatalf("relocated navigation metadata = %+v, parsed = %v", metadata, ok)
+	}
+}
 
 func TestOpenWikiNavigationDoesNotRequireLegacyProseAndRepairsExactRename(t *testing.T) {
 	project := initRepository(t)

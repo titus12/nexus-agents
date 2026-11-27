@@ -103,6 +103,29 @@ func TestValidateDomainRoutingAliases(t *testing.T) {
 	}
 }
 
+func TestValidateGeneratedNavigationUsesSourceRevisionInsteadOfDocumentMetadata(t *testing.T) {
+	root := t.TempDir()
+	kb := filepath.Join(root, filepath.FromSlash(DefaultRoot))
+	writeTestFile(t, filepath.Join(kb, "index.md"), okfDoc("Index", "Root", "KnowledgeBase/index.md", "# Root"))
+	writeTestFile(t, filepath.Join(kb, "log.md"), okfDoc("Log", "Log", "KnowledgeBase/log.md", "# Log"))
+	writeTestFile(t, filepath.Join(kb, "project", "domains", "ui", "index.md"), "---\ntype: Domain\ntitle: UI — Source Navigation\ndescription: Routes UI source questions.\nresource: KnowledgeBase/project/domains/ui/index.md\ntags: [navigation]\nmanagedBy: openwiki\nsourceRevision: abc123\n---\n\n# UI Source Navigation\n\nUse the navigation entries to find verified UI sources.")
+	writeTestFile(t, filepath.Join(kb, "project", "domains", "unversioned", "index.md"), "---\ntype: Domain\ntitle: Unversioned Navigation\ndescription: Routes source questions.\nresource: KnowledgeBase/project/domains/unversioned/index.md\ntags: [navigation]\nmanagedBy: openwiki\n---\n\n# Unversioned Navigation\n\nThis page has no source revision metadata.")
+
+	report, err := Validate(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "KnowledgeBase/project/domains/ui/index.md"
+	for _, code := range []string{"missing_timestamp", "missing_domain_aliases"} {
+		if hasIssueForPath(report.Issues, code, path) {
+			t.Fatalf("generated navigation page should not report %s: %#v", code, report.Issues)
+		}
+		if !hasIssueForPath(report.Issues, code, "KnowledgeBase/project/domains/unversioned/index.md") {
+			t.Fatalf("unversioned navigation page should report %s: %#v", code, report.Issues)
+		}
+	}
+}
+
 func TestValidateReportsMojibakeContent(t *testing.T) {
 	root := t.TempDir()
 	kb := filepath.Join(root, filepath.FromSlash(DefaultRoot))

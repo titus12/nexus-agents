@@ -127,7 +127,9 @@ func validateDocument(doc Document, docByPath map[string]bool) []ValidationIssue
 		issues = append(issues, ValidationIssue{Severity: "warning", Code: "resource_mismatch", Path: doc.Path, Message: "Frontmatter resource should match the document path for deterministic OKF lookup."})
 	}
 	if fm.Timestamp == "" {
-		issues = append(issues, ValidationIssue{Severity: "warning", Code: "missing_timestamp", Path: doc.Path, Message: "Frontmatter field timestamp is recommended."})
+		if !isGeneratedNavigationDocument(doc) {
+			issues = append(issues, ValidationIssue{Severity: "warning", Code: "missing_timestamp", Path: doc.Path, Message: "Frontmatter field timestamp is recommended."})
+		}
 	} else if _, err := time.Parse(time.RFC3339, fm.Timestamp); err != nil {
 		issues = append(issues, ValidationIssue{Severity: "warning", Code: "invalid_timestamp", Path: doc.Path, Message: "Frontmatter timestamp should be RFC3339 so maintenance can detect stale knowledge."})
 	}
@@ -271,6 +273,9 @@ func validateDomainRoutingAliases(bundle Bundle) []ValidationIssue {
 		"state": true, "data": true, "system": true, "feature": true, "module": true,
 	}
 	for _, doc := range bundle.Documents {
+		if isGeneratedNavigationDocument(doc) {
+			continue
+		}
 		if !isDomainRoutingDocument(doc.Path) && !isDomainOverviewDocument(doc.Path) {
 			continue
 		}
@@ -302,6 +307,21 @@ func validateDomainRoutingAliases(bundle Bundle) []ValidationIssue {
 		}
 	}
 	return issues
+}
+
+// Generated navigation pages use navigation queries for routing and
+// sourceRevision for freshness, so prose timestamps and routing.aliases do
+// not apply to them.
+func isGeneratedNavigationDocument(doc Document) bool {
+	if doc.Frontmatter.ManagedBy != "openwiki" || strings.TrimSpace(doc.Frontmatter.SourceRevision) == "" {
+		return false
+	}
+	for _, tag := range doc.Frontmatter.Tags {
+		if strings.EqualFold(strings.TrimSpace(tag), "navigation") {
+			return true
+		}
+	}
+	return false
 }
 
 func isDomainRoutingDocument(docPath string) bool {

@@ -224,6 +224,7 @@ func renderNavigationPage(relative, title, description string, entries []knowled
 	if title == "" {
 		title = entries[0].Title
 	}
+	title = sourceNavigationTitle(title)
 	if description == "" {
 		description = title
 	}
@@ -250,6 +251,28 @@ func renderNavigationPage(relative, title, description string, entries []knowled
 	result := []byte("---\n" + string(header) + "---\n")
 	_, err = knowledgedirectory.ParsePage(result)
 	return result, err
+}
+
+func sourceNavigationTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if strings.HasSuffix(strings.ToLower(title), "— source navigation") {
+		return title
+	}
+	return title + " — Source Navigation"
+}
+
+// RelocateNavigationPage updates the resource metadata when a generated
+// navigation page would otherwise overwrite an existing full knowledge page.
+func RelocateNavigationPage(data []byte, destination string) ([]byte, error) {
+	entries, err := knowledgedirectory.ParsePage(data)
+	if err != nil {
+		return nil, err
+	}
+	metadata, _, ok := knowledgebase.ParseFrontmatter(string(data))
+	if !ok {
+		return nil, fmt.Errorf("navigation page %s has no frontmatter", destination)
+	}
+	return renderNavigationPage(destination, metadata.Title, metadata.Description, entries, true)
 }
 
 func trimNavigation(entries []knowledgedirectory.Entry) ([]knowledgedirectory.Entry, bool) {

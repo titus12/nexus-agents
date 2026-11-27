@@ -2,6 +2,7 @@ package knowledgesync
 
 import (
 	"fmt"
+	"path"
 	"reflect"
 	"sort"
 	"strings"
@@ -182,9 +183,10 @@ func affectedNavigationReferences(existing map[string][]byte, changed []string, 
 	return uniquePathList(references)
 }
 
-func mergeNavigationIndex(generated, existing map[string][]byte, knowledgeRoot string) {
+func mergeNavigationIndex(generated, existing map[string][]byte, knowledgeRoot string) error {
 	indexed := make(map[string][]byte, len(generated)+len(existing))
 	for relative, data := range existing {
+		indexed[relative] = data
 		oldEntries, err := knowledgedirectory.ParsePage(data)
 		if err != nil {
 			continue
@@ -195,14 +197,56 @@ func mergeNavigationIndex(generated, existing map[string][]byte, knowledgeRoot s
 				delete(generated, relative)
 			}
 		}
-		indexed[relative] = data
+	}
+	pending := make(map[string][]byte, len(generated))
+	used := make(map[string][]byte, len(generated)+len(indexed))
+	for relative, data := range indexed {
+		used[relative] = data
 	}
 	for relative, data := range generated {
+		pending[relative] = data
+		used[relative] = data
+	}
+	for relative, data := range pending {
+		if !isDomainNavigationDestination(relative, knowledgeRoot) {
+			indexed[relative] = data
+			continue
+		}
+		if old, ok := indexed[relative]; ok {
+			if _, err := knowledgedirectory.ParsePage(old); err != nil {
+				destination := navigationCollisionDestination(relative, used)
+				relocated, err := wikicompiler.RelocateNavigationPage(data, destination)
+				if err != nil {
+					return fmt.Errorf("relocate navigation page %s to preserve existing knowledge: %w", relative, err)
+				}
+				delete(generated, relative)
+				generated[destination] = relocated
+				relative, data = destination, relocated
+				used[relative] = data
+			}
+		}
 		indexed[relative] = data
 	}
 	wikicompiler.RefreshNavigationIndex(indexed, knowledgeRoot)
 	indexPath := knowledgeRoot + "/index.md"
 	generated[indexPath] = indexed[indexPath]
+	return nil
+}
+
+func isDomainNavigationDestination(relative, knowledgeRoot string) bool {
+	return path.Base(relative) == "index.md" && path.Dir(path.Dir(relative)) == path.Join(knowledgeRoot, "domains")
+}
+
+func navigationCollisionDestination(relative string, indexed map[string][]byte) string {
+	domainsRoot := path.Dir(path.Dir(relative))
+	slug := path.Base(path.Dir(relative)) + "-source-navigation"
+	destination := path.Join(domainsRoot, slug, "index.md")
+	for suffix := 2; ; suffix++ {
+		if _, exists := indexed[destination]; !exists {
+			return destination
+		}
+		destination = path.Join(domainsRoot, fmt.Sprintf("%s-%d", slug, suffix), "index.md")
+	}
 }
 
 func validateNavigationBundle(root string, files map[string][]byte) ProposalValidation {
