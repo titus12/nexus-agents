@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"nexus-agents/internal/knowledgegraph/gbrain"
 
@@ -99,12 +100,36 @@ type InstructionSettings struct {
 	Additional     string   `json:"additional" yaml:"additional"`
 }
 
+const (
+	CodeGraphProviderCodeGraph = "codegraph"
+	CodeGraphProviderGraphify  = "graphify"
+)
+
 type CodeGraphSettings struct {
-	Enabled             bool `json:"enabled" yaml:"enabled"`
-	ImpactDepth         int  `json:"impactDepth" yaml:"impactDepth"`
-	IncludeCallers      bool `json:"includeCallers" yaml:"includeCallers"`
-	IncludeCallees      bool `json:"includeCallees" yaml:"includeCallees"`
-	IncludeRelatedTests bool `json:"includeRelatedTests" yaml:"includeRelatedTests"`
+	Enabled             bool   `json:"enabled" yaml:"enabled"`
+	Provider            string `json:"provider,omitempty" yaml:"provider,omitempty"`
+	ImpactDepth         int    `json:"impactDepth" yaml:"impactDepth"`
+	IncludeCallers      bool   `json:"includeCallers" yaml:"includeCallers"`
+	IncludeCallees      bool   `json:"includeCallees" yaml:"includeCallees"`
+	IncludeRelatedTests bool   `json:"includeRelatedTests" yaml:"includeRelatedTests"`
+}
+
+// ProviderValue returns the effective structure tool. An absent provider keeps
+// the legacy CodeGraph behaviour without rewriting the stored profile.
+func (s CodeGraphSettings) ProviderValue() string {
+	value := strings.ToLower(strings.TrimSpace(s.Provider))
+	if value == "" {
+		return CodeGraphProviderCodeGraph
+	}
+	return value
+}
+
+func (p Profile) UsesCodeGraph() bool {
+	return p.CodeGraph.ProviderValue() == CodeGraphProviderCodeGraph
+}
+
+func (p Profile) UsesGraphify() bool {
+	return p.CodeGraph.ProviderValue() == CodeGraphProviderGraphify
 }
 
 type OpenWikiSettings struct {
@@ -190,7 +215,8 @@ func DefaultProfile() Profile {
 			RequiredTopics: []string{"service-responsibility", "integration-boundaries", "data-ownership", "verification-paths"},
 		},
 		CodeGraph: CodeGraphSettings{
-			Enabled: true, ImpactDepth: 2, IncludeCallers: true, IncludeCallees: true, IncludeRelatedTests: true,
+			Enabled: true, Provider: CodeGraphProviderCodeGraph, ImpactDepth: 2,
+			IncludeCallers: true, IncludeCallees: true, IncludeRelatedTests: true,
 		},
 		OpenWiki: OpenWikiSettings{Enabled: true, Version: TestedOpenWikiVersion, TimeoutMinutes: DefaultOpenWikiTimeoutMinutes},
 		KnowledgeGraph: KnowledgeGraphSettings{
@@ -314,6 +340,9 @@ func ValidateProfile(profile Profile) error {
 	if profile.OpenWiki.Enabled && strings.TrimSpace(profile.OpenWiki.Version) == "" {
 		return fmt.Errorf("openWiki.version is required when OpenWiki is enabled")
 	}
+	if err := validateCodeGraphProvider(profile.CodeGraph.Provider); err != nil {
+		return err
+	}
 	if profile.CodeGraph.ImpactDepth < 0 || profile.CodeGraph.ImpactDepth > 5 {
 		return fmt.Errorf("codeGraph.impactDepth must be between 0 and 5")
 	}
@@ -398,6 +427,7 @@ func normalizeProfile(profile *Profile) {
 	}
 	profile.Instructions.RequiredTopics = uniqueSorted(profile.Instructions.RequiredTopics)
 	profile.Instructions.Additional = strings.TrimSpace(profile.Instructions.Additional)
+	profile.CodeGraph.Provider = strings.ToLower(strings.TrimSpace(profile.CodeGraph.Provider))
 	profile.OpenWiki.Version = strings.TrimPrefix(strings.TrimSpace(profile.OpenWiki.Version), "v")
 	if profile.OpenWiki.TimeoutMinutes <= 0 {
 		profile.OpenWiki.TimeoutMinutes = DefaultOpenWikiTimeoutMinutes
@@ -415,6 +445,29 @@ func normalizeProfile(profile *Profile) {
 }
 
 var scanExtensionPattern = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+func validateCodeGraphProvider(value string) error {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	if normalized == "" || normalized == CodeGraphProviderCodeGraph || normalized == CodeGraphProviderGraphify {
+		return nil
+	}
+	parts := strings.FieldsFunc(normalized, func(r rune) bool {
+		return r == ',' || r == '/' || r == '|' || r == ';' || unicode.IsSpace(r)
+	})
+	hasCodeGraph, hasGraphify := false, false
+	for _, part := range parts {
+		switch part {
+		case CodeGraphProviderCodeGraph:
+			hasCodeGraph = true
+		case CodeGraphProviderGraphify:
+			hasGraphify = true
+		}
+	}
+	if hasCodeGraph && hasGraphify {
+		return fmt.Errorf("同一项目只能选一种结构能力：CodeGraph 或 Graphify（codeGraph.provider）")
+	}
+	return fmt.Errorf("codeGraph.provider must be codegraph or graphify")
+}
 
 func normalizeExtensions(values []string) []string {
 	result := make([]string, 0, len(values))

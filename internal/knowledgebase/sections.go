@@ -149,6 +149,10 @@ func isDomainOverviewDocument(docPath string) bool {
 	return false
 }
 
+func EstimateTokens(text string) int {
+	return estimateTokens(text)
+}
+
 func estimateTokens(text string) int {
 	runes := len([]rune(text))
 	if runes == 0 {

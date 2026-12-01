@@ -16,6 +16,7 @@ const (
 
 	defaultRetrieveLimit     = 8
 	defaultRetrieveMaxTokens = 6000
+	DefaultRetrieveMaxTokens = defaultRetrieveMaxTokens
 	maxSectionTokens         = 500
 	maxFileTokens            = 1500
 )

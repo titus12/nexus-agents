@@ -14,6 +14,8 @@ import {
   fetchBootstrap,
   fetchInfrastructure,
   fetchInfrastructureCatalog,
+  fetchInfrastructureJob,
+  fetchInfrastructureLLM,
   fetchKnowledgeProposals,
   fetchUserSkills,
   installUserSkill,
@@ -31,8 +33,12 @@ import {
   previewTemplateInitialization,
   refreshProjectKnowledgeExport,
   fetchSyncPreview,
+  installCustomInfrastructure,
   installInfrastructure,
   importProject,
+  resolveInfrastructure,
+  startAgentInfrastructureInstall,
+  cancelInfrastructureJob,
   initializeKnowledgePreview,
   discoverKnowledgePolicy,
   ensureProjectCodeGraph,
@@ -54,6 +60,9 @@ import { projectDeleteImpactMessage, upsertProject } from "./project-state";
 import type {
   BootstrapData,
   InfrastructureItem,
+  InfrastructureJob,
+  InfrastructureLLMStatus,
+  InfrastructureResolution,
   KnowledgeDirectoryResult,
   KnowledgeExportData,
   KnowledgeIssue,
@@ -223,6 +232,7 @@ const projectTemplateReverseSyncPreview = ref<ProjectTemplateReverseSyncPreview 
 const projectTemplateReverseSyncError = ref("");
 const infrastructureItems = ref<InfrastructureItem[]>([]);
 const availableInfrastructureItems = ref<InfrastructureItem[]>([]);
+const infraCandidatePicked = ref(false);
 const modelRoutes = ref<ModelRoute[]>([]);
 
 const selectedTemplateKind = ref<TemplateKind>("agents");
@@ -305,6 +315,18 @@ const routeSaveFeedback = ref("");
 const selectedInfrastructure = ref<InfrastructureItem | null>(null);
 const infrastructureBusy = ref(false);
 const infrastructureFeedback = ref("");
+const infraGitHubUrl = ref("");
+const infraResolution = ref<InfrastructureResolution | null>(null);
+const infraInstallResult = ref<InfrastructureItem | null>(null);
+const infraResolving = ref(false);
+const infraResolveError = ref("");
+const infraActionError = ref("");
+const infraLLM = ref<InfrastructureLLMStatus | null>(null);
+const infraJob = ref<InfrastructureJob | null>(null);
+const infraJobRunning = computed(() => infraJob.value?.status === "running");
+let infraJobTimer: number | undefined;
+let infraJobCursor = 0;
+let infraJobPolling = false;
 const userSkills = ref<UserSkillItem[]>([]);
 const userSkillBusyId = ref("");
 const importForm = ref<ProjectInput>({
@@ -1329,12 +1351,134 @@ function openInfrastructureDrawer(item: InfrastructureItem) {
 }
 
 function openInfrastructureCatalog() {
-  selectedInfrastructure.value = availableInfrastructureItems.value[0] ?? null;
-  infrastructureFeedback.value = selectedInfrastructure.value?.output ?? "";
+  selectedInfrastructure.value = null;
+  infraCandidatePicked.value = false;
+  infrastructureFeedback.value = "";
+  infraResolveError.value = "";
+  infraActionError.value = "";
   drawerMode.value = "infrastructure-catalog";
+  void fetchInfrastructureLLM()
+    .then((status) => {
+      infraLLM.value = status;
+    })
+    .catch((err) => {
+      infraLLM.value = { configured: false, reason: err instanceof Error ? err.message : "无法读取 LLM 配置" };
+    });
+  if (infraJob.value?.status === "running") startInfraJobPolling(infraJob.value.id);
+}
+
+async function resolveInfrastructureAddress() {
+  const address = infraGitHubUrl.value.trim();
+  if (!address || infraResolving.value) return;
+  infraResolving.value = true;
+  infraCandidatePicked.value = false;
+  infraResolveError.value = "";
+  infraActionError.value = "";
+  infraInstallResult.value = null;
+  infraResolution.value = null;
+  try {
+    infraResolution.value = await resolveInfrastructure(address);
+  } catch (err) {
+    infraResolveError.value = err instanceof Error ? err.message : "解析失败。";
+  } finally {
+    infraResolving.value = false;
+  }
+}
+
+async function installResolvedInfrastructure() {
+  const resolution = infraResolution.value;
+  if (!resolution?.installable || infrastructureBusy.value) return;
+  const command = (resolution.installCommand ?? []).join(" ");
+  if (!window.confirm(`在这台 Nexus Agents 主机上执行：
+${command}
+
+仓库：${resolution.fullName}
+是否继续？`)) return;
+  infrastructureBusy.value = true;
+  infraActionError.value = "";
+  infraInstallResult.value = null;
+  try {
+    const item = await installCustomInfrastructure(resolution.githubUrl);
+    replaceInfrastructureItem(item);
+    infraInstallResult.value = item;
+    if (item.status === "ready") infraResolution.value = { ...resolution, existingId: item.id };
+    showToast(item.status === "ready" ? `已添加 ${item.name}` : `${item.name} 安装未成功，状态：${item.status}`);
+  } catch (err) {
+    infraActionError.value = err instanceof Error ? err.message : "安装失败。";
+  } finally {
+    infrastructureBusy.value = false;
+  }
+}
+
+async function startAgentInstall() {
+  const resolution = infraResolution.value;
+  const llm = infraLLM.value;
+  if (!resolution || !llm?.configured || infraJobRunning.value) return;
+  const warning = [
+    `让 LLM（${llm.model ?? "已配置的模型"}）自主安装 ${resolution.fullName}？`,
+    "",
+    "模型会在这台机器上执行它自己决定的命令，这些命令来自仓库 README 等不可信内容。",
+    "Nexus 会拦截明显危险的命令、只给命令放行白名单环境变量（不含 API 密钥）、限制步数和时长，并记录完整日志；但这不是沙箱。",
+    "只对你信任的仓库使用。",
+  ].join("\n");
+  if (!window.confirm(warning)) return;
+  infraActionError.value = "";
+  try {
+    const job = await startAgentInfrastructureInstall(resolution.githubUrl);
+    infraJob.value = { ...job, lines: [] };
+    infraJobCursor = 0;
+    startInfraJobPolling(job.id);
+  } catch (err) {
+    infraActionError.value = err instanceof Error ? err.message : "无法启动 LLM 安装。";
+  }
+}
+
+function startInfraJobPolling(jobId: string) {
+  stopInfraJobPolling();
+  infraJobTimer = window.setInterval(() => void pollInfraJob(jobId), 1500);
+  void pollInfraJob(jobId);
+}
+
+function stopInfraJobPolling() {
+  if (infraJobTimer !== undefined) window.clearInterval(infraJobTimer);
+  infraJobTimer = undefined;
+}
+
+async function pollInfraJob(jobId: string) {
+  if (infraJobPolling) return;
+  infraJobPolling = true;
+  try {
+    const snapshot = await fetchInfrastructureJob(jobId, infraJobCursor);
+    const previousLines = infraJob.value?.id === jobId ? infraJob.value.lines : [];
+    infraJob.value = { ...snapshot, lines: [...previousLines, ...snapshot.lines] };
+    infraJobCursor = snapshot.nextLine;
+    if (snapshot.status !== "running") {
+      stopInfraJobPolling();
+      if (snapshot.status === "succeeded" && snapshot.item) {
+        replaceInfrastructureItem(snapshot.item);
+        showToast(`已添加 ${snapshot.item.name}`);
+      }
+    }
+  } catch (err) {
+    stopInfraJobPolling();
+    infraActionError.value = err instanceof Error ? err.message : "读取安装进度失败。";
+  } finally {
+    infraJobPolling = false;
+  }
+}
+
+async function cancelAgentInstall() {
+  const job = infraJob.value;
+  if (!job || job.status !== "running") return;
+  try {
+    await cancelInfrastructureJob(job.id);
+  } catch (err) {
+    infraActionError.value = err instanceof Error ? err.message : "取消失败。";
+  }
 }
 
 function selectInfrastructureCandidate(candidate: InfrastructureItem) {
+  infraCandidatePicked.value = true;
   selectedInfrastructure.value = candidate;
   infrastructureFeedback.value = candidate.output ?? "";
 }
@@ -1450,6 +1594,7 @@ async function openProxyTest(route: ModelRoute) {
 }
 
 function closeDrawer() {
+  stopInfraJobPolling();
   drawerMode.value = null;
 }
 
@@ -3147,7 +3292,65 @@ requires_openai_auth = true</pre>
             <button class="icon-btn" type="button" @click="closeDrawer">x</button>
           </div>
           <div class="drawer-body">
-            <div class="notice">这里只列出 Nexus Agents 维护的白名单基建项；安装时后端只执行固定命令，不接收自定义 shell。</div>
+            <div class="panel panel-pad infra-add-panel">
+              <div class="section-title">从 GitHub 地址新增</div>
+              <label class="field-label" for="infra-github-url">GitHub 地址</label>
+              <div class="infra-add-row">
+                <input
+                  id="infra-github-url"
+                  v-model="infraGitHubUrl"
+                  class="field-input"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://github.com/owner/repo"
+                  :disabled="infraResolving || infraJobRunning"
+                  @keydown.enter.prevent="resolveInfrastructureAddress"
+                />
+                <button class="btn-secondary" type="button" :disabled="!infraGitHubUrl.trim() || infraResolving || infraJobRunning" @click="resolveInfrastructureAddress">{{ infraResolving ? "解析中..." : "解析" }}</button>
+              </div>
+              <div v-if="infraResolveError" class="notice danger">{{ infraResolveError }}</div>
+              <template v-if="infraResolution">
+                <div class="detail-list">
+                  <div><span>仓库</span><strong>{{ infraResolution.fullName }}（默认分支 {{ infraResolution.defaultBranch }}）</strong></div>
+                  <div v-if="infraResolution.package"><span>包</span><strong>{{ infraResolution.package }}（{{ infraResolution.ecosystem === "pypi" ? "PyPI" : "npm" }}{{ infraResolution.version ? " " + infraResolution.version : "" }}）</strong></div>
+                  <div v-if="infraResolution.executable"><span>命令</span><strong>{{ infraResolution.executable }}</strong></div>
+                  <div v-if="infraResolution.requires"><span>运行要求</span><strong>{{ infraResolution.requires }}</strong></div>
+                  <div v-if="infraResolution.existingId"><span>状态</span><strong>已添加（{{ infraResolution.existingId }}）</strong></div>
+                </div>
+                <ul class="infra-check-list">
+                  <li v-for="check in infraResolution.checks" :key="check.name" :class="check.ok ? 'ok' : 'bad'">
+                    <span>{{ check.ok ? "✔" : "✖" }}</span> {{ check.name }}<template v-if="check.detail">：{{ check.detail }}</template>
+                  </li>
+                </ul>
+                <div v-if="infraResolution.installable" class="detail-list">
+                  <div><span>固定模板将执行</span><strong class="mono">{{ (infraResolution.installCommand ?? []).join(" ") }}</strong></div>
+                </div>
+                <div v-else class="notice">{{ infraResolution.reason || "无法用固定模板安装这个仓库。" }}</div>
+                <div v-if="infraActionError" class="notice danger">{{ infraActionError }}</div>
+                <div v-if="infraLLM && !infraLLM.configured" class="notice">LLM 自主安装不可用：{{ infraLLM.reason || "未配置" }}</div>
+                <template v-if="infraInstallResult">
+                  <div class="notice" :class="{ danger: infraInstallResult.status !== 'ready' }">
+                    {{ infraInstallResult.status === "ready" ? `已添加 ${infraInstallResult.name}，版本 ${infraInstallResult.version || "-"}` : `${infraInstallResult.name} 安装未成功，状态：${infraInstallResult.status}` }}
+                  </div>
+                  <pre v-if="infraInstallResult.output" class="code-block infra-job-log">{{ infraInstallResult.output }}</pre>
+                </template>
+              </template>
+              <template v-if="infraJob">
+                <div class="infra-job-header">
+                  <span>LLM 安装 · {{ infraJob.fullName }} · {{ infraJob.model }}</span>
+                  <span class="chip" :class="`chip-${infraJob.status === 'succeeded' ? 'green' : infraJob.status === 'running' ? 'purple' : infraJob.status === 'cancelled' ? 'gray' : 'red'}`">{{ infraJob.status }}</span>
+                  <button v-if="infraJob.status === 'running'" class="btn-secondary" type="button" @click="cancelAgentInstall">取消</button>
+                </div>
+                <div v-if="infraJob.error" class="notice danger">{{ infraJob.error }}</div>
+                <div v-else-if="infraJob.status === 'succeeded'" class="notice">已验证并登记：{{ infraJob.executable }}。{{ infraJob.summary }}</div>
+                <pre class="code-block infra-job-log">{{ infraJob.lines.join("\n") || "等待 LLM 响应..." }}</pre>
+                <div v-if="infraJob.logPath" class="asset-template-meta"><span>日志：{{ infraJob.logPath }}</span></div>
+              </template>
+            </div>
+            <details class="infra-candidates">
+            <summary>Nexus Agents 维护的候选基建（{{ availableInfrastructureItems.length }}）</summary>
+            <div class="notice">这些候选只执行固定命令。要添加其他项目，请使用上方的 GitHub 地址。</div>
             <div class="infra-candidate-list">
               <article
                 v-for="candidate in availableInfrastructureItems"
@@ -3183,7 +3386,7 @@ requires_openai_auth = true</pre>
                 </div>
               </article>
             </div>
-            <template v-if="selectedInfrastructure">
+            <template v-if="infraCandidatePicked && selectedInfrastructure">
               <div class="detail-list">
                 <div><span>GitHub</span><strong>{{ selectedInfrastructure.githubUrl }}</strong></div>
                 <div><span>Install</span><strong>{{ selectedInfrastructure.installCommand }}</strong></div>
@@ -3193,10 +3396,15 @@ requires_openai_auth = true</pre>
               <div class="notice">{{ selectedInfrastructure.description }}</div>
               <pre class="code-block">{{ infrastructureFeedback || selectedInfrastructure.output || 'No install output yet.' }}</pre>
             </template>
+            </details>
           </div>
           <div class="drawer-footer">
             <button class="btn-secondary" type="button" @click="closeDrawer">取消</button>
-            <button class="btn-primary" type="button" :disabled="infrastructureBusy || !selectedInfrastructure?.installable" @click="installSelectedInfrastructure">安装</button>
+            <template v-if="infraResolution && !infraCandidatePicked">
+              <button class="btn-secondary" type="button" :disabled="!infraResolution.installable || infrastructureBusy || infraJobRunning" @click="installResolvedInfrastructure">{{ infrastructureBusy ? "安装中..." : "固定模板安装" }}</button>
+              <button class="btn-primary" type="button" :disabled="!infraLLM?.configured || infrastructureBusy || infraJobRunning" @click="startAgentInstall">用 LLM 自主安装{{ infraLLM?.model ? `（${infraLLM.model}）` : "" }}</button>
+            </template>
+            <button v-else-if="infraCandidatePicked" class="btn-primary" type="button" :disabled="infrastructureBusy || !selectedInfrastructure?.installable" @click="installSelectedInfrastructure">安装所选候选（{{ selectedInfrastructure?.name }}）</button>
           </div>
         </template>
 

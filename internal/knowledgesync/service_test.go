@@ -313,3 +313,83 @@ func TestCheckUpdatesReplacesInvalidPendingProposal(t *testing.T) {
 		t.Fatalf("invalid proposal status = %s", reloaded.Status)
 	}
 }
+
+type countingCodeGraphClient struct {
+	summaryCalls int
+	impactCalls  int
+}
+
+func (c *countingCodeGraphClient) Summary(string) (string, error) {
+	c.summaryCalls++
+	return `{"nodes":1}`, nil
+}
+
+func (c *countingCodeGraphClient) Impact(string, []string, int) (CodeGraphImpact, error) {
+	c.impactCalls++
+	return CodeGraphImpact{}, nil
+}
+
+func runProviderSync(t *testing.T, provider string) (*countingCodeGraphClient, *SyncResult) {
+	t.Helper()
+	project := initTestRepository(t)
+	writeRepoFile(t, project, "cmd/server/main.go", "package main\n\nfunc main() {}\n")
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "initial")
+	profile := DefaultProfile()
+	profile.CodeGraph.Provider = provider
+	if err := SaveProfile(project, profile); err != nil {
+		t.Fatal(err)
+	}
+	client := &countingCodeGraphClient{}
+	service := NewService(ServiceOptions{
+		Store: NewStateStore(t.TempDir()), Compiler: &fakeCompiler{}, CodeGraph: client,
+	})
+	request := ProjectRequest{ProjectID: "p1", ProjectRoot: project}
+	initial, err := service.InitializePreview(context.Background(), InitializeRequest{ProjectRequest: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Proposal == nil {
+		t.Fatal("initial proposal missing")
+	}
+	if initial.Proposal != nil {
+		for _, evidence := range initial.Proposal.Evidence {
+			if evidence.Kind == "codegraph" && provider == "graphify" {
+				t.Fatalf("graphify project proposal contains CodeGraph evidence: %#v", evidence)
+			}
+		}
+	}
+	if provider == "graphify" {
+		if client.summaryCalls != 0 {
+			t.Fatalf("graphify project called CodeGraph Summary %d times", client.summaryCalls)
+		}
+	} else if client.summaryCalls == 0 {
+		t.Fatal("codegraph project did not call CodeGraph Summary")
+	}
+	if _, err := service.ApplyProposal(context.Background(), request, initial.Proposal.ID, ApplyProposalInput{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, project, "cmd/server/main.go", "package main\n\nfunc main() {}\n\n// changed\n")
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "change")
+	updated, err := service.CheckUpdates(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider == "graphify" {
+		if client.impactCalls != 0 {
+			t.Fatalf("graphify project called CodeGraph Impact %d times", client.impactCalls)
+		}
+		if updated.State.Status == StatusFailed {
+			t.Fatalf("graphify project sync failed: %#v", updated.Run)
+		}
+	} else if client.impactCalls == 0 {
+		t.Fatal("codegraph project did not call CodeGraph Impact")
+	}
+	return client, &updated
+}
+
+func TestSyncCodeGraphByProvider(t *testing.T) {
+	runProviderSync(t, "")
+	runProviderSync(t, "graphify")
+}

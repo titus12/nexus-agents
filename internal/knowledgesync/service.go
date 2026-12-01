@@ -20,6 +20,7 @@ import (
 
 	"nexus-agents/internal/knowledgebase"
 	"nexus-agents/internal/knowledgegraph"
+	"nexus-agents/internal/sourceindex"
 	"nexus-agents/internal/wikicompiler"
 )
 
@@ -44,9 +45,11 @@ type ServiceOptions struct {
 	Compiler       wikicompiler.Provider
 	Discovery      DiscoveryClient
 	CodeGraph      CodeGraphClient
+	Graphify       StructureGraphClient
 	External       ExternalSourceClient
 	ExportRoot     func(projectID string) string
 	KnowledgeGraph knowledgegraph.SyncCoordinator
+	SourceIndexDir string
 }
 
 type Service struct {
@@ -55,9 +58,13 @@ type Service struct {
 	compiler              wikicompiler.Provider
 	discovery             DiscoveryClient
 	codeGraph             CodeGraphClient
+	graphify              StructureGraphClient
 	external              ExternalSourceClient
 	exportRoot            func(projectID string) string
 	knowledgeGraph        knowledgegraph.SyncCoordinator
+	sourceIndexDir        string
+	sourceIndexMu         sync.Mutex
+	sourceIndexes         map[string]*sourceindex.Index
 	mu                    sync.Mutex
 	globalKnowledgeMu     sync.Mutex
 	running               map[string]bool
@@ -112,9 +119,17 @@ func NewService(options ServiceOptions) *Service {
 	if options.CodeGraph == nil {
 		options.CodeGraph = NewCodeGraphCLI()
 	}
+	if options.Graphify == nil {
+		options.Graphify = NewGraphifyCLI()
+	}
+	if strings.TrimSpace(options.SourceIndexDir) == "" {
+		options.SourceIndexDir = DefaultSourceIndexRoot()
+	}
 	return &Service{
 		store: options.Store, git: options.Git, compiler: options.Compiler,
-		discovery: options.Discovery, codeGraph: options.CodeGraph, external: options.External,
+		discovery: options.Discovery, codeGraph: options.CodeGraph, graphify: options.Graphify,
+		external: options.External,
+		sourceIndexDir: options.SourceIndexDir, sourceIndexes: map[string]*sourceindex.Index{},
 		exportRoot: options.ExportRoot, knowledgeGraph: options.KnowledgeGraph,
 		running: map[string]bool{}, activeInitializations: map[string]*activeInitialization{},
 	}
@@ -152,6 +167,26 @@ func (s *Service) Status(projectID string) (KnowledgeSyncState, error) {
 
 func (s *Service) Runs(projectID string) ([]SyncRun, error) {
 	return s.store.ListRuns(projectID)
+}
+
+// refreshStructureGraph refreshes the project structure graph when the project
+// selected Graphify. Refresh failures never fail the knowledge sync run.
+func (s *Service) refreshStructureGraph(request ProjectRequest, profile Profile, run *SyncRun) []string {
+	if run == nil || !profile.UsesGraphify() || s.graphify == nil {
+		return nil
+	}
+	refreshContext, cancel := context.WithTimeout(context.Background(), graphifyTimeout)
+	defer cancel()
+	status, err := s.graphify.Refresh(refreshContext, request.ProjectRoot)
+	if err != nil {
+		warning := "Graphify refresh failed: " + boundedText(err.Error(), 500)
+		run.Warnings = append(run.Warnings, warning)
+		log.Printf("[knowledge-sync] graphify refresh project=%s status=failed error=%q", request.ProjectID, boundedText(err.Error(), 500))
+		return []string{warning}
+	}
+	log.Printf("[knowledge-sync] graphify refresh project=%s status=refreshed version=%s graph=%s refreshed_at=%s",
+		request.ProjectID, status.Version, status.GraphPath, status.RefreshedAt)
+	return nil
 }
 
 func (s *Service) recordRunStage(run *SyncRun, stage SyncStage, progress int) {
@@ -513,7 +548,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	run.TargetRevision = gitState.Head
 	s.recordRunStage(&run, StageScanningRepository, 25)
 	inventoryCodeGraph := s.codeGraph
-	if request.Scheduled {
+	if request.Scheduled || !profile.UsesCodeGraph() {
 		inventoryCodeGraph = nil
 	}
 	inventory, err := BuildInventory(ctx, request.ProjectRoot, s.git, inventoryCodeGraph, profile.Scan)
@@ -651,6 +686,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 				run.EndedAt = now
 				run.Metadata = manifestRunMetadata("delta-noop", 0, 0, 0, 0, 0, baseRevision)
 				s.recordRunStage(&run, StageCompleted, 100)
+				s.refreshStructureGraph(request.ProjectRequest, profile, &run)
 				if err := s.store.SaveRun(run); err != nil {
 					return SyncResult{}, err
 				}
@@ -666,7 +702,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 			if !repairFallback {
 				manifestCandidates = deltaChanged
 			}
-			if !repairFallback && !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
+			if !repairFallback && !request.Scheduled && profile.UsesCodeGraph() && profile.CodeGraph.Enabled && s.codeGraph != nil {
 				s.recordRunStage(&run, StageAnalyzingCodeGraph, 45)
 				if resolvedImpact, impactErr := s.codeGraph.Impact(request.ProjectRoot, deltaChanged, profile.CodeGraph.ImpactDepth); impactErr == nil {
 					impact = resolvedImpact
@@ -829,7 +865,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 			Paths:   removedPaths, Revision: gitState.Head,
 		})
 	}
-	if !request.Scheduled && profile.CodeGraph.Enabled && s.codeGraph != nil {
+	if !request.Scheduled && profile.UsesCodeGraph() && profile.CodeGraph.Enabled && s.codeGraph != nil {
 		evidence = append(evidence, ProposalEvidence{Kind: "codegraph", Source: "CodeGraph", Summary: inventory.CodeGraph, Revision: gitState.Head})
 	}
 	if impactAvailable {
@@ -871,6 +907,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	} else if repairFallback {
 		selectStructuralRepairChanges(&proposal, sourcePathChanges)
 	}
+	s.refreshStructureGraph(request.ProjectRequest, profile, &run)
 	proposal.Warnings = append(proposal.Warnings, generated.Warnings...)
 	proposal.Warnings = append(proposal.Warnings, run.Warnings...)
 	proposal.Validation.Warnings = append(proposal.Validation.Warnings, generated.Warnings...)

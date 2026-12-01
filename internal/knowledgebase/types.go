@@ -170,7 +170,46 @@ type RetrievalResult struct {
 	LoadedKnowledgeMarkdown string                 `json:"loadedKnowledgeMarkdown"`
 	QueryRewrite            QueryRewriteResult     `json:"queryRewrite,omitempty"`
 	TokenBudget             TokenBudget            `json:"tokenBudget"`
+	Diagnostics             RetrievalDiagnostics   `json:"diagnostics"`
 	Reason                  string                 `json:"reason"`
+}
+
+type RetrievalDiagnostics struct {
+	Searched    []DiagnosedProject   `json:"searched"`
+	NotSearched []NotSearchedProject `json:"notSearched"`
+	Degraded    bool                 `json:"degraded"`
+	ZeroHit     bool                 `json:"zeroHit"`
+	Complete    bool                 `json:"complete"`
+}
+
+type DiagnosedProject struct {
+	ProjectID     string                `json:"projectId"`
+	Reason        string                `json:"reason"`
+	RawIndex      RawIndexDiagnostic    `json:"rawIndex"`
+	KnowledgeBase KnowledgeBaseState    `json:"knowledgeBase"`
+	Hits          RetrievalHitCounts    `json:"hits"`
+}
+
+type NotSearchedProject struct {
+	ProjectID string `json:"projectId"`
+	Reason    string `json:"reason"`
+}
+
+type RawIndexDiagnostic struct {
+	State       string `json:"state"`
+	RefreshedAt string `json:"refreshedAt,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+type KnowledgeBaseState struct {
+	Engine   string `json:"engine"`
+	Degraded bool   `json:"degraded"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type RetrievalHitCounts struct {
+	Raw       int `json:"raw"`
+	Knowledge int `json:"knowledge"`
 }
 
 type KnowledgeSource struct {

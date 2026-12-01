@@ -16,6 +16,7 @@ import (
 
 	"nexus-agents/internal/catalog"
 	"nexus-agents/internal/codexrouter"
+	"nexus-agents/internal/knowledgesync"
 )
 
 func TestMain(m *testing.M) {
@@ -971,7 +972,8 @@ func TestInfrastructureInstallUsesAllowlistedThirdPartyCommand(t *testing.T) {
 			return "", nil
 		}
 	})
-	server := NewServerWithInfrastructureService(catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{Runner: runner}))
+	// A temporary tool root keeps the install registry out of the real home directory.
+	server := NewServerWithInfrastructureService(catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{Runner: runner, ToolRoot: t.TempDir()}))
 
 	response := requestJSON(t, server, http.MethodPost, "/api/infrastructure/repomix/install", "")
 	if response.Code != http.StatusOK {
@@ -1680,5 +1682,37 @@ func TestUserSkillEndpointsInstallAndUninstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "demo")); !os.IsNotExist(err) {
 		t.Fatalf("expected claude copy removed, got %v", err)
+	}
+}
+
+func TestProjectCodeGraphEnsureRejectsGraphifyProvider(t *testing.T) {
+	root := t.TempDir()
+	store := catalog.NewStore()
+	project, err := store.ImportProject(catalog.ProjectInput{Name: "graphify-project", Path: root})
+	if err != nil {
+		t.Fatalf("import project: %v", err)
+	}
+	profile := knowledgesync.DefaultProfile()
+	profile.CodeGraph.Provider = "graphify"
+	if err := knowledgesync.SaveProfile(root, profile); err != nil {
+		t.Fatalf("save profile: %v", err)
+	}
+	var calls []string
+	infrastructure := catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{
+		Runner: catalog.InfrastructureCommandRunnerFunc(func(name string, args ...string) (string, error) {
+			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+			return "", nil
+		}),
+	})
+	server := newServer(store, infrastructure, codexrouter.NewService(codexrouter.DefaultConfig()))
+	response := requestJSON(t, server, http.MethodPost, "/api/projects/"+project.ID+"/codegraph/ensure", "")
+	if response.Code == http.StatusOK {
+		t.Fatalf("expected graphify project to reject CodeGraph ensure: %s", response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "使用 Graphify") {
+		t.Fatalf("expected a clear Graphify message, got %s", response.Body.String())
+	}
+	if len(calls) != 0 {
+		t.Fatalf("CodeGraph commands must not run for a graphify project: %#v", calls)
 	}
 }

@@ -2,6 +2,9 @@ import type {
   BootstrapData,
   CodeGraphSetup,
   InfrastructureItem,
+  InfrastructureJob,
+  InfrastructureLLMStatus,
+  InfrastructureResolution,
   KnowledgeDirectoryResult,
   KnowledgeExportData,
   KnowledgeExportManifest,
@@ -453,6 +456,41 @@ export function installInfrastructure(id: string): Promise<InfrastructureItem> {
 
 export function updateInfrastructure(id: string): Promise<InfrastructureItem> {
   return fetchJSON<InfrastructureItem>(`/api/infrastructure/${encodeURIComponent(id)}/update`, {
+    method: "POST",
+  });
+}
+
+export function fetchInfrastructureLLM(): Promise<InfrastructureLLMStatus> {
+  return fetchJSON<InfrastructureLLMStatus>("/api/infrastructure/llm");
+}
+
+export function resolveInfrastructure(githubUrl: string): Promise<InfrastructureResolution> {
+  return fetchJSON<InfrastructureResolution>("/api/infrastructure/resolve", {
+    method: "POST",
+    body: JSON.stringify({ githubUrl }),
+  });
+}
+
+export function installCustomInfrastructure(githubUrl: string): Promise<InfrastructureItem> {
+  return fetchJSON<InfrastructureItem>("/api/infrastructure/custom", {
+    method: "POST",
+    body: JSON.stringify({ githubUrl }),
+  });
+}
+
+export function startAgentInfrastructureInstall(githubUrl: string): Promise<InfrastructureJob> {
+  return fetchJSON<InfrastructureJob>("/api/infrastructure/agent-install", {
+    method: "POST",
+    body: JSON.stringify({ githubUrl }),
+  });
+}
+
+export function fetchInfrastructureJob(id: string, since: number): Promise<InfrastructureJob> {
+  return fetchJSON<InfrastructureJob>(`/api/infrastructure/jobs/${encodeURIComponent(id)}?since=${since}`);
+}
+
+export function cancelInfrastructureJob(id: string): Promise<InfrastructureJob> {
+  return fetchJSON<InfrastructureJob>(`/api/infrastructure/jobs/${encodeURIComponent(id)}/cancel`, {
     method: "POST",
   });
 }

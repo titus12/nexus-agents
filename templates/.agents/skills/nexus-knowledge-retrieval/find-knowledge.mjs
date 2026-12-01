@@ -79,6 +79,18 @@ if (args["list-global"]) {
   const projectRoots = Object.fromEntries(projects
     .filter((item) => projectIds.has(item.id))
     .map((item) => [item.id, item.localPath || item.path]));
-  console.log(JSON.stringify({ query, projectRoots, entries: result.entries }, null, 2));
+  const retrievalParams = new URLSearchParams({
+    q: query,
+    mode: "context",
+    maxTokens: String(args["max-tokens"] || "6000"),
+  });
+  let diagnostics = null;
+  try {
+    const retrieval = await requestJson(`${knowledge}/retrieve?${retrievalParams}`);
+    diagnostics = retrieval.diagnostics ?? null;
+  } catch (error) {
+    diagnostics = { error: String(error.message || error) };
+  }
+  console.log(JSON.stringify({ query, projectRoots, entries: result.entries, diagnostics }, null, 2));
 }
 

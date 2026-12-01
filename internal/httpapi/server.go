@@ -93,6 +93,7 @@ type projectTemplateReverseSyncApplyInput struct {
 type Server struct {
 	store                           *catalog.Store
 	infrastructure                  *catalog.InfrastructureService
+	infraAgent                      infrastructureAgentAPI
 	userSkills                      *catalog.UserSkillService
 	codexRouter                     *codexrouter.Service
 	localDirectoryPicker            LocalDirectoryPicker
@@ -180,6 +181,7 @@ func newServerWithStack(store *catalog.Store, infrastructure *catalog.Infrastruc
 	server := &Server{
 		store:                           store,
 		infrastructure:                  infrastructure,
+		infraAgent:                      newInfrastructureAgentManager(infrastructure),
 		userSkills:                      userSkills,
 		codexRouter:                     router,
 		localDirectoryPicker:            picker,
@@ -300,6 +302,9 @@ func (s *Server) handleInfrastructureCatalog(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleInfrastructurePath(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/infrastructure/"), "/"), "/")
+	if s.handleInfrastructureExtension(w, r, parts) {
+		return
+	}
 	if len(parts) != 2 || parts[0] == "" {
 		http.NotFound(w, r)
 		return
@@ -898,6 +903,15 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if profile, profileErr := knowledgesync.LoadProfile(projectRoot); profileErr == nil {
+			if profile.UsesGraphify() {
+				http.Error(w, "该项目使用 Graphify，未启用 CodeGraph（codeGraph.provider: graphify）", http.StatusConflict)
+				return
+			}
+		} else if !errors.Is(profileErr, knowledgesync.ErrProfileNotFound) {
+			http.Error(w, profileErr.Error(), http.StatusInternalServerError)
+			return
+		}
 		setup, err := s.infrastructure.EnsureCodeGraph(projectRoot)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -1362,36 +1376,251 @@ func (s *Server) findProjectKnowledge(
 	maxTokens int,
 	engine string,
 ) (knowledgebase.RetrievalResult, error) {
-	projects, scope, _, err := s.shadowSearchProjects(projectID, "", "")
+	projects, _, _, err := s.shadowSearchProjects(projectID, "project", "")
 	if err != nil {
 		return knowledgebase.RetrievalResult{}, err
 	}
-	requests := make([]knowledgesync.ProjectRequest, 0, len(projects))
-	for _, project := range projects {
-		root := strings.TrimSpace(project.LocalPath)
-		if root == "" {
-			root = strings.TrimSpace(project.Path)
-		}
-		if root == "" {
-			continue
-		}
-		requests = append(requests, knowledgesync.ProjectRequest{
-			ProjectID: project.ID, ProjectRoot: root,
-		})
-	}
+	requests := projectKnowledgeRequests(projects)
 	if len(requests) == 0 {
 		return knowledgebase.RetrievalResult{}, fmt.Errorf("project %s has no searchable local path", projectID)
 	}
-	return s.knowledgeSync.FindKnowledge(
+	if maxTokens <= 0 {
+		maxTokens = knowledgebase.DefaultRetrieveMaxTokens
+	}
+	first, err := s.knowledgeSync.FindKnowledge(
 		ctx,
 		requests[0],
 		requests,
 		query,
 		knowledgesync.FindOptions{
 			Mode: mode, Limit: limit, MaxTokens: maxTokens,
-			Engine: engine, Scope: scope,
+			Engine: engine, Scope: "project", Reason: "current",
 		},
 	)
+	if err != nil {
+		return knowledgebase.RetrievalResult{}, err
+	}
+
+	peers, groupExists := s.projectGroupPeers(projectID)
+	expansion, reason := knowledgeExpansion(first, query, peers, groupExists)
+	if len(expansion) == 0 {
+		if first.Diagnostics.ZeroHit && !groupExists {
+			first.Diagnostics.NotSearched = append(first.Diagnostics.NotSearched, knowledgebase.NotSearchedProject{
+				Reason: "未配置项目组，无法扩展",
+			})
+		}
+		return first, nil
+	}
+
+	scoped := append([]catalog.Project{projects[0]}, expansion...)
+	perProjectTokens := maxTokens / len(scoped)
+	if perProjectTokens < 1 {
+		perProjectTokens = 1
+	}
+	results := make([]knowledgebase.RetrievalResult, 0, len(scoped))
+	notSearched := make([]knowledgebase.NotSearchedProject, 0)
+	for index, project := range scoped {
+		request, ok := projectKnowledgeRequest(project)
+		if !ok {
+			notSearched = append(notSearched, knowledgebase.NotSearchedProject{ProjectID: project.ID, Reason: "project has no searchable local path"})
+			continue
+		}
+		reasonForProject := reason
+		if index == 0 {
+			reasonForProject = "current"
+		}
+		projectContext, cancel := context.WithTimeout(ctx, 10*time.Second)
+		result, findErr := s.knowledgeSync.FindKnowledge(
+			projectContext,
+			request,
+			nil,
+			query,
+			knowledgesync.FindOptions{
+				Mode: mode, Limit: limit, MaxTokens: perProjectTokens,
+				Engine: engine, Scope: "project", Reason: reasonForProject,
+			},
+		)
+		cancel()
+		if findErr != nil {
+			notSearched = append(notSearched, knowledgebase.NotSearchedProject{ProjectID: project.ID, Reason: findErr.Error()})
+			continue
+		}
+		results = append(results, result)
+	}
+	if len(results) == 0 {
+		return first, nil
+	}
+	return mergeScopedKnowledgeResults(results, notSearched, maxTokens), nil
+}
+
+func projectKnowledgeRequests(projects []catalog.Project) []knowledgesync.ProjectRequest {
+	requests := make([]knowledgesync.ProjectRequest, 0, len(projects))
+	for _, project := range projects {
+		if request, ok := projectKnowledgeRequest(project); ok {
+			requests = append(requests, request)
+		}
+	}
+	return requests
+}
+
+func projectKnowledgeRequest(project catalog.Project) (knowledgesync.ProjectRequest, bool) {
+	root := strings.TrimSpace(project.LocalPath)
+	if root == "" {
+		root = strings.TrimSpace(project.Path)
+	}
+	if root == "" {
+		return knowledgesync.ProjectRequest{}, false
+	}
+	return knowledgesync.ProjectRequest{ProjectID: project.ID, ProjectRoot: root}, true
+}
+
+func (s *Server) projectGroupPeers(projectID string) ([]catalog.Project, bool) {
+	groups, exists := s.store.ProjectGroupsForProject(projectID)
+	if !exists || len(groups) == 0 {
+		return nil, false
+	}
+	seen := map[string]bool{projectID: true}
+	peers := make([]catalog.Project, 0)
+	for _, group := range groups {
+		members, found := s.store.ProjectsForGroup(group.ID)
+		if !found {
+			continue
+		}
+		for _, member := range members {
+			if seen[member.ID] {
+				continue
+			}
+			seen[member.ID] = true
+			peers = append(peers, member)
+		}
+	}
+	return peers, true
+}
+
+func knowledgeExpansion(first knowledgebase.RetrievalResult, query string, peers []catalog.Project, groupExists bool) ([]catalog.Project, string) {
+	if len(peers) == 0 {
+		return nil, ""
+	}
+	var named []catalog.Project
+	for _, peer := range peers {
+		if queryReferencesProject(query, peer) {
+			named = append(named, peer)
+		}
+	}
+	if len(named) > 0 {
+		return named, "named"
+	}
+	if groupExists && first.Diagnostics.ZeroHit {
+		return peers, "group-expanded"
+	}
+	return nil, ""
+}
+
+func queryReferencesProject(query string, project catalog.Project) bool {
+	lowerQuery := strings.ToLower(query)
+	if id := strings.ToLower(strings.TrimSpace(project.ID)); id != "" && containsWordToken(lowerQuery, id) {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(project.Name))
+	if len([]rune(name)) >= 2 && strings.Contains(lowerQuery, name) {
+		return true
+	}
+	return false
+}
+
+func containsWordToken(text, token string) bool {
+	for offset := 0; offset <= len(text)-len(token); {
+		index := strings.Index(text[offset:], token)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		end := index + len(token)
+		beforeOK := index == 0 || !isTokenByte(text[index-1])
+		afterOK := end >= len(text) || !isTokenByte(text[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = index + 1
+	}
+	return false
+}
+
+func isTokenByte(value byte) bool {
+	return value == '_' || (value >= '0' && value <= '9') || (value >= 'a' && value <= 'z')
+}
+
+func mergeScopedKnowledgeResults(results []knowledgebase.RetrievalResult, notSearched []knowledgebase.NotSearchedProject, maxTokens int) knowledgebase.RetrievalResult {
+	merged := results[0]
+	merged.Scope = "group"
+	merged.Engine = "fts5"
+	merged.Degraded = false
+	merged.FallbackReason = ""
+	merged.ProjectIDs = nil
+	merged.Sources = nil
+	merged.Required = nil
+	merged.Optional = nil
+	merged.Related = nil
+	merged.Omitted = nil
+	merged.MissingFiles = nil
+	merged.RoutingDocuments = nil
+
+	diagnostics := knowledgebase.RetrievalDiagnostics{
+		Searched:    make([]knowledgebase.DiagnosedProject, 0),
+		NotSearched: append([]knowledgebase.NotSearchedProject{}, notSearched...),
+		Complete:    true,
+	}
+	var blocks []string
+	usedTokens := 0
+	rawHits, knowledgeHits := 0, 0
+	for _, result := range results {
+		projectID := ""
+		if len(result.ProjectIDs) > 0 {
+			projectID = result.ProjectIDs[0]
+		}
+		blocks = append(blocks, "## 项目 `"+projectID+"`\n\n"+strings.TrimSpace(result.LoadedKnowledgeMarkdown))
+		merged.ProjectIDs = append(merged.ProjectIDs, projectID)
+		merged.Sources = append(merged.Sources, result.Sources...)
+		merged.Required = append(merged.Required, result.Required...)
+		merged.Optional = append(merged.Optional, result.Optional...)
+		merged.Related = append(merged.Related, result.Related...)
+		merged.Omitted = append(merged.Omitted, result.Omitted...)
+		merged.MissingFiles = append(merged.MissingFiles, result.MissingFiles...)
+		merged.RoutingDocuments = append(merged.RoutingDocuments, result.RoutingDocuments...)
+		usedTokens += result.TokenBudget.UsedTokens
+		if result.Engine == "gbrain" {
+			merged.Engine = "gbrain"
+		}
+		if result.Degraded {
+			merged.Degraded = true
+		}
+		if result.FallbackReason != "" && merged.FallbackReason == "" {
+			merged.FallbackReason = result.FallbackReason
+		}
+		for _, searched := range result.Diagnostics.Searched {
+			diagnostics.Searched = append(diagnostics.Searched, searched)
+			rawHits += searched.Hits.Raw
+			knowledgeHits += searched.Hits.Knowledge
+			if searched.KnowledgeBase.Degraded {
+				diagnostics.Degraded = true
+			}
+			if searched.RawIndex.State != "ready" {
+				diagnostics.Complete = false
+			}
+		}
+		diagnostics.NotSearched = append(diagnostics.NotSearched, result.Diagnostics.NotSearched...)
+	}
+	diagnostics.ZeroHit = diagnostics.Complete && rawHits == 0 && knowledgeHits == 0
+	merged.Diagnostics = diagnostics
+	merged.LoadedKnowledgeMarkdown = strings.Join(blocks, "\n\n")
+	merged.TokenBudget = knowledgebase.TokenBudget{MaxTokens: maxTokens, UsedTokens: usedTokens}
+	if merged.TokenBudget.UsedTokens > maxTokens {
+		merged.TokenBudget.UsedTokens = maxTokens
+	}
+	if merged.Reason == "" {
+		merged.Reason = "Project group retrieval was expanded from the current project."
+	}
+	return merged
 }
 
 func orderScopedProjects(current catalog.Project, projects []catalog.Project) []catalog.Project {

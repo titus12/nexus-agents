@@ -335,3 +335,11 @@ func truncateForError(text string, max int) string {
 	}
 	return text[:max]
 }
+
+// SharedLLMSettings returns the OpenAI-compatible endpoint configuration that Nexus LLM features
+// share, so other features reuse the same environment variables instead of storing keys.
+// The API key itself is read from the named environment variable by the caller.
+func SharedLLMSettings() (model, baseURL, apiKeyEnv string) {
+	options := normalizeQueryRewriteOptions(QueryRewriteOptions{})
+	return options.Model, options.BaseURL, options.APIKeyEnv
+}

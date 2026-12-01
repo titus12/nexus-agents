@@ -512,12 +512,64 @@ export type InfrastructureItem = {
   githubUrl: string;
   installCommand: string;
   commonCommands: string[];
-  source: "built_in" | "third_party" | string;
+  source: "built_in" | "third_party" | "custom" | string;
   installable: boolean;
   version?: string;
   executablePath?: string;
+  executable?: string;
   lastCheckedAt?: string;
   output?: string;
+};
+
+export type InfrastructureResolutionCheck = {
+  name: string;
+  ok: boolean;
+  detail?: string;
+};
+
+export type InfrastructureResolution = {
+  githubUrl: string;
+  repoId: number;
+  fullName: string;
+  defaultBranch: string;
+  description?: string;
+  suggestedId: string;
+  suggestedName: string;
+  ecosystem?: "pypi" | "npm" | string;
+  package?: string;
+  version?: string;
+  executable?: string;
+  requires?: string;
+  verified: boolean;
+  installable: boolean;
+  reason?: string;
+  installCommand?: string[];
+  checks: InfrastructureResolutionCheck[];
+  existingId?: string;
+};
+
+export type InfrastructureLLMStatus = {
+  configured: boolean;
+  model?: string;
+  reason?: string;
+};
+
+export type InfrastructureJob = {
+  id: string;
+  githubUrl: string;
+  fullName: string;
+  model: string;
+  status: "running" | "succeeded" | "failed" | "cancelled" | string;
+  error?: string;
+  executable?: string;
+  summary?: string;
+  steps: number;
+  startedAt: string;
+  endedAt?: string;
+  logPath?: string;
+  lines: string[];
+  nextLine: number;
+  item?: InfrastructureItem;
 };
 
 export type UserSkillTarget = {

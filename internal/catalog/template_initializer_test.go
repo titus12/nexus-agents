@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -366,5 +367,150 @@ func TestPreviewTemplateInitializationIncludesCodingRulesByProjectType(t *testin
 				}
 			}
 		})
+	}
+}
+
+func writeTemplateProvider(t *testing.T, root, provider string) {
+	t.Helper()
+	if provider == "" {
+		return
+	}
+	target := filepath.Join(root, "KnowledgeBase", "Setting.yaml")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("codeGraph:\n  provider: "+provider+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTemplateInitializationProvider(t *testing.T) {
+	templateOpenCode, err := os.ReadFile(resolveDataPath(filepath.Join("templates", "opencode.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, provider := range []string{"", "codegraph"} {
+		name := "unset"
+		if provider != "" {
+			name = provider
+		}
+		t.Run(name, func(t *testing.T) {
+			target := t.TempDir()
+			writeTemplateProvider(t, target, provider)
+			if _, err := ApplyTemplateInitialization(TemplateInitializationInput{
+				TargetPath: target, ProjectType: TemplateProjectTypeGo,
+			}); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			config, err := os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(config) != nexusCodeGraphMCPBlock {
+				t.Fatalf("codegraph Codex config changed:\n%s", config)
+			}
+			openCode, err := os.ReadFile(filepath.Join(target, "opencode.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(openCode) != string(templateOpenCode) {
+				t.Fatalf("codegraph opencode.json changed:\n%s", openCode)
+			}
+			ignore, err := os.ReadFile(filepath.Join(target, ".gitignore"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(ignore), "graphify-out/") {
+				t.Fatalf("codegraph .gitignore must not contain graphify-out/:\n%s", ignore)
+			}
+		})
+	}
+
+	t.Run("graphify", func(t *testing.T) {
+		target := t.TempDir()
+		writeTemplateProvider(t, target, "graphify")
+		if _, err := ApplyTemplateInitialization(TemplateInitializationInput{
+			TargetPath: target, ProjectType: TemplateProjectTypeGo,
+		}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		config, err := os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(config), "graphify-mcp") || strings.Contains(string(config), "codegraph") {
+			t.Fatalf("graphify Codex config is wrong:\n%s", config)
+		}
+		var openCode map[string]any
+		data, err := os.ReadFile(filepath.Join(target, "opencode.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &openCode); err != nil {
+			t.Fatalf("decode opencode.json: %v", err)
+		}
+		mcp := openCode["mcp"].(map[string]any)
+		graphify := mcp["graphify"].(map[string]any)
+		codegraph := mcp["codegraph"].(map[string]any)
+		if graphify["enabled"] != true || codegraph["enabled"] != false {
+			t.Fatalf("unexpected opencode mcp settings: %s", data)
+		}
+		ignore, err := os.ReadFile(filepath.Join(target, ".gitignore"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(ignore), "graphify-out/") {
+			t.Fatalf("graphify .gitignore must contain graphify-out/:\n%s", ignore)
+		}
+
+		writeTemplateProvider(t, target, "codegraph")
+		if _, err := ApplyTemplateInitialization(TemplateInitializationInput{
+			TargetPath: target, ProjectType: TemplateProjectTypeGo,
+		}); err != nil {
+			t.Fatalf("apply after switching back: %v", err)
+		}
+		config, err = os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(config), "graphify") || !strings.Contains(string(config), "[mcp_servers.codegraph]") {
+			t.Fatalf("switching back left a Graphify block:\n%s", config)
+		}
+	})
+}
+
+func TestTemplateInitializationProviderIncompleteBlockConflicts(t *testing.T) {
+	target := t.TempDir()
+	writeTemplateProvider(t, target, "graphify")
+	configPath := filepath.Join(target, ".codex", "config.toml")
+	original := "# >>> Nexus Graphify MCP >>>\n[mcp_servers.graphify]\ncommand = \"graphify-mcp\"\n"
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ApplyTemplateInitialization(TemplateInitializationInput{
+		TargetPath: target, ProjectType: TemplateProjectTypeGo,
+	})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	conflicted := false
+	for _, write := range result.Writes {
+		if write.RelativePath == ".codex/config.toml" && write.Action == "conflict" {
+			conflicted = true
+		}
+	}
+	if !conflicted {
+		t.Fatalf("incomplete managed block must conflict: %#v", result.Writes)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Fatalf("incomplete block was overwritten:\n%s", data)
 	}
 }

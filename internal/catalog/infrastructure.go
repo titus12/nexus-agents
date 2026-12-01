@@ -37,7 +37,10 @@ type InfrastructureItem struct {
 	Installable    bool     `json:"installable"`
 	Version        string   `json:"version,omitempty"`
 	ExecutablePath string   `json:"executablePath,omitempty"`
-	LastCheckedAt  string   `json:"lastCheckedAt,omitempty"`
+	// Executable names the command used for health checks when it differs from the item id
+	// (for example the graphifyy package installs a graphify command).
+	Executable    string `json:"executable,omitempty"`
+	LastCheckedAt string `json:"lastCheckedAt,omitempty"`
 	Output         string   `json:"output,omitempty"`
 }
 
@@ -53,6 +56,11 @@ type InfrastructureServiceOptions struct {
 	Runner     InfrastructureCommandRunner
 	RTKUpdater InfrastructureUpdater
 	ToolRoot   string
+	// Resolver verifies GitHub repositories before a custom install; nil uses the network resolver.
+	Resolver InfrastructureGitHubResolver
+	// RegistryPath is the JSON file that keeps user-added and optional installs across restarts;
+	// empty means <ToolRoot>/infrastructure-registry.json.
+	RegistryPath string
 }
 
 type InfrastructureCommandRunner interface {
@@ -86,6 +94,10 @@ type InfrastructureService struct {
 	mu                sync.Mutex
 	codeGraphMu       sync.Mutex
 	installedOptional map[string]bool
+	resolver          InfrastructureGitHubResolver
+	registryPath      string
+	custom            map[string]customInfrastructureRecord
+	customMu          sync.Mutex
 }
 
 func NewInfrastructureService(options InfrastructureServiceOptions) *InfrastructureService {
@@ -101,12 +113,25 @@ func NewInfrastructureService(options InfrastructureServiceOptions) *Infrastruct
 	if toolRoot == "" {
 		toolRoot = defaultManagedToolRoot()
 	}
-	return &InfrastructureService{
+	resolver := options.Resolver
+	if resolver == nil {
+		resolver = NewInfrastructureResolver(InfrastructureResolverOptions{})
+	}
+	registryPath := strings.TrimSpace(options.RegistryPath)
+	if registryPath == "" {
+		registryPath = filepath.Join(toolRoot, "infrastructure-registry.json")
+	}
+	service := &InfrastructureService{
 		runner:            runner,
 		rtkUpdater:        rtkUpdater,
 		toolRoot:          toolRoot,
 		installedOptional: map[string]bool{},
+		resolver:          resolver,
+		registryPath:      registryPath,
+		custom:            map[string]customInfrastructureRecord{},
 	}
+	service.loadRegistry()
+	return service
 }
 
 type codeGraphStatus struct {
@@ -203,7 +228,7 @@ func (s *InfrastructureService) Items() []InfrastructureItem {
 		}
 		items = append(items, s.withLocalStatus(item))
 	}
-	return items
+	return append(items, s.customItems()...)
 }
 
 func (s *InfrastructureService) Catalog() []InfrastructureItem {
@@ -215,7 +240,7 @@ func (s *InfrastructureService) Catalog() []InfrastructureItem {
 }
 
 func (s *InfrastructureService) Check(id string) (InfrastructureItem, bool, error) {
-	item, ok := infrastructureDefinition(id)
+	item, ok := s.definition(id)
 	if !ok {
 		return InfrastructureItem{}, false, nil
 	}
@@ -232,6 +257,9 @@ func (s *InfrastructureService) Check(id string) (InfrastructureItem, bool, erro
 }
 
 func (s *InfrastructureService) Install(id string) (InfrastructureItem, bool, error) {
+	if record, isCustom := s.customRecord(id); isCustom {
+		return s.reinstallCustom(record)
+	}
 	item, ok := infrastructureDefinition(id)
 	if !ok {
 		return InfrastructureItem{}, false, nil
@@ -267,11 +295,15 @@ func (s *InfrastructureService) Install(id string) (InfrastructureItem, bool, er
 		s.mu.Lock()
 		s.installedOptional[id] = true
 		s.mu.Unlock()
+		s.saveRegistry()
 	}
 	return item, true, nil
 }
 
 func (s *InfrastructureService) Update(id string) (InfrastructureItem, bool, error) {
+	if record, isCustom := s.customRecord(id); isCustom {
+		return s.updateCustom(record)
+	}
 	item, ok := infrastructureDefinition(id)
 	if !ok {
 		return InfrastructureItem{}, false, nil
@@ -335,10 +367,20 @@ func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) Infrast
 		versionArgs = []string{"--help"}
 	}
 	executable := item.ID
+	if item.Executable != "" {
+		executable = item.Executable
+	}
 	if item.ID == "gbrain" {
 		executable = s.gbrainExecutable()
 	}
 	output, err := s.runner.Run(executable, versionArgs...)
+	usedHelp := false
+	if err != nil && item.Source == "custom" {
+		// Many command-line tools have no --version; a working --help still proves the command runs.
+		if helpOutput, helpErr := s.runner.Run(executable, "--help"); helpErr == nil {
+			output, err, usedHelp = helpOutput, nil, true
+		}
+	}
 	if err != nil {
 		item.Status = "missing"
 		if item.ID == "gbrain" {
@@ -353,10 +395,15 @@ func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) Infrast
 		} else if filepath.IsAbs(executable) {
 			item.ExecutablePath = executable
 		}
-	} else if path, err := exec.LookPath(item.ID); err == nil {
+	} else if path, err := exec.LookPath(executable); err == nil {
 		item.ExecutablePath = path
+	} else if filepath.IsAbs(executable) {
+		// The command ran, so an absolute reference is already the executable's location.
+		item.ExecutablePath = executable
 	}
-	item.Version = parseVersion(output)
+	if !usedHelp {
+		item.Version = parseVersion(output)
+	}
 	if item.ID == "openwiki" && item.Version != "0.3.3" {
 		item.Status = "unhealthy"
 		item.Output = strings.TrimSpace(output + "\nNexus requires the tested OpenWiki version 0.3.3.")

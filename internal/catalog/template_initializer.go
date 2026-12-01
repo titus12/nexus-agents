@@ -2,11 +2,14 @@ package catalog
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -79,6 +82,7 @@ func PreviewTemplateInitialization(input TemplateInitializationInput) (TemplateI
 	if err != nil {
 		return TemplateInitializationPreview{}, err
 	}
+	provider := templateInitializationProvider(targetPath)
 
 	preview := TemplateInitializationPreview{
 		TargetPath:  targetPath,
@@ -99,6 +103,25 @@ func PreviewTemplateInitialization(input TemplateInitializationInput) (TemplateI
 				Reason:       "KnowledgeBase/project is never initialized or overwritten.",
 			})
 			preview.Summary.Protected++
+			continue
+		}
+		if relativePath == "opencode.json" {
+			openCodeWrite, err := templateInitializationOpenCodeWrite(targetPath, provider)
+			if err != nil {
+				return TemplateInitializationPreview{}, err
+			}
+			openCodeWrite.SourcePath = filepath.ToSlash(sourcePath)
+			preview.Writes = append(preview.Writes, openCodeWrite)
+			switch openCodeWrite.Action {
+			case "create":
+				preview.Summary.Create++
+			case "update":
+				preview.Summary.Update++
+			case "unchanged":
+				preview.Summary.Unchanged++
+			case "conflict":
+				preview.Summary.Conflict++
+			}
 			continue
 		}
 		target, err := safeTemplateInitializationTarget(targetPath, relativePath)
@@ -130,7 +153,7 @@ func PreviewTemplateInitialization(input TemplateInitializationInput) (TemplateI
 		Reason:       "KnowledgeBase/project is never initialized or overwritten.",
 	})
 	preview.Summary.Protected++
-	codexConfigWrite, err := templateInitializationCodexConfigWrite(targetPath)
+	codexConfigWrite, err := templateInitializationCodexConfigWrite(targetPath, provider)
 	if err != nil {
 		return TemplateInitializationPreview{}, err
 	}
@@ -145,7 +168,7 @@ func PreviewTemplateInitialization(input TemplateInitializationInput) (TemplateI
 	case "conflict":
 		preview.Summary.Conflict++
 	}
-	gitignoreWrite, err := templateInitializationGitignoreWrite(targetPath)
+	gitignoreWrite, err := templateInitializationGitignoreWriteFor(targetPath, provider)
 	if err != nil {
 		return TemplateInitializationPreview{}, err
 	}
@@ -169,6 +192,7 @@ func ApplyTemplateInitialization(input TemplateInitializationInput) (TemplateIni
 	if err != nil {
 		return TemplateInitializationResult{}, err
 	}
+	provider := templateInitializationProvider(preview.TargetPath)
 	if err := os.MkdirAll(preview.TargetPath, 0o755); err != nil {
 		return TemplateInitializationResult{}, fmt.Errorf("create target root: %w", err)
 	}
@@ -184,7 +208,7 @@ func ApplyTemplateInitialization(input TemplateInitializationInput) (TemplateIni
 		case "update":
 			switch write.RelativePath {
 			case ".gitignore":
-				data, err := mergedTemplateInitializationGitignore(preview.TargetPath)
+				data, err := mergedTemplateInitializationGitignoreFor(preview.TargetPath, provider)
 				if err != nil {
 					return TemplateInitializationResult{}, err
 				}
@@ -192,7 +216,7 @@ func ApplyTemplateInitialization(input TemplateInitializationInput) (TemplateIni
 					return TemplateInitializationResult{}, fmt.Errorf("write .gitignore: %w", err)
 				}
 			case ".codex/config.toml":
-				data, err := mergedTemplateInitializationCodexConfig(preview.TargetPath)
+				data, err := mergedTemplateInitializationCodexConfig(preview.TargetPath, provider)
 				if err != nil {
 					return TemplateInitializationResult{}, err
 				}
@@ -203,13 +227,21 @@ func ApplyTemplateInitialization(input TemplateInitializationInput) (TemplateIni
 				if err := os.WriteFile(target, data, 0o644); err != nil {
 					return TemplateInitializationResult{}, fmt.Errorf("write .codex/config.toml: %w", err)
 				}
+			case "opencode.json":
+				data, err := mergedTemplateInitializationOpenCode(preview.TargetPath, provider)
+				if err != nil {
+					return TemplateInitializationResult{}, err
+				}
+				if err := os.WriteFile(filepath.Join(preview.TargetPath, "opencode.json"), data, 0o644); err != nil {
+					return TemplateInitializationResult{}, fmt.Errorf("write opencode.json: %w", err)
+				}
 			default:
 				return TemplateInitializationResult{}, fmt.Errorf("unsupported initialization update %s", write.RelativePath)
 			}
 			result.Writes = append(result.Writes, write)
 		case "create":
 			if write.RelativePath == ".gitignore" {
-				data, err := mergedTemplateInitializationGitignore(preview.TargetPath)
+				data, err := mergedTemplateInitializationGitignoreFor(preview.TargetPath, provider)
 				if err != nil {
 					return TemplateInitializationResult{}, err
 				}
@@ -219,8 +251,19 @@ func ApplyTemplateInitialization(input TemplateInitializationInput) (TemplateIni
 				result.Writes = append(result.Writes, write)
 				continue
 			}
+			if write.RelativePath == "opencode.json" {
+				data, err := mergedTemplateInitializationOpenCode(preview.TargetPath, provider)
+				if err != nil {
+					return TemplateInitializationResult{}, err
+				}
+				if err := os.WriteFile(filepath.Join(preview.TargetPath, "opencode.json"), data, 0o644); err != nil {
+					return TemplateInitializationResult{}, fmt.Errorf("write opencode.json: %w", err)
+				}
+				result.Writes = append(result.Writes, write)
+				continue
+			}
 			if write.RelativePath == ".codex/config.toml" {
-				data, err := mergedTemplateInitializationCodexConfig(preview.TargetPath)
+				data, err := mergedTemplateInitializationCodexConfig(preview.TargetPath, provider)
 				if err != nil {
 					return TemplateInitializationResult{}, err
 				}
@@ -280,6 +323,11 @@ func ApplyTemplateInitialization(input TemplateInitializationInput) (TemplateIni
 	return result, nil
 }
 
+const (
+	templateProviderCodeGraph = "codegraph"
+	templateProviderGraphify  = "graphify"
+)
+
 const nexusGitignoreBlock = `# >>> Nexus Agents AI configuration >>>
 AGENTS.md
 .claude/
@@ -297,6 +345,8 @@ KnowledgeBase/*
 # <<< Nexus Agents AI configuration <<<
 `
 
+const nexusGraphifyGitignoreLine = "graphify-out/\n"
+
 const nexusCodeGraphMCPBlock = `# >>> Nexus CodeGraph MCP >>>
 [mcp_servers.codegraph]
 command = "codegraph"
@@ -306,7 +356,63 @@ tool_timeout_sec = 60
 # <<< Nexus CodeGraph MCP <<<
 `
 
+const nexusGraphifyMCPBlock = `# >>> Nexus Graphify MCP >>>
+[mcp_servers.graphify]
+command = "graphify-mcp"
+startup_timeout_sec = 30
+tool_timeout_sec = 60
+# <<< Nexus Graphify MCP <<<
+`
+
+const (
+	codexCodeGraphBegin = "# >>> Nexus CodeGraph MCP >>>"
+	codexCodeGraphEnd   = "# <<< Nexus CodeGraph MCP <<<"
+	codexGraphifyBegin  = "# >>> Nexus Graphify MCP >>>"
+	codexGraphifyEnd    = "# <<< Nexus Graphify MCP <<<"
+)
+
+func templateInitializationProvider(targetRoot string) string {
+	data, err := os.ReadFile(filepath.Join(targetRoot, "KnowledgeBase", "Setting.yaml"))
+	if err != nil {
+		return templateProviderCodeGraph
+	}
+	var raw struct {
+		CodeGraph struct {
+			Provider string `yaml:"provider"`
+		} `yaml:"codeGraph"`
+	}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return templateProviderCodeGraph
+	}
+	if strings.ToLower(strings.TrimSpace(raw.CodeGraph.Provider)) == templateProviderGraphify {
+		return templateProviderGraphify
+	}
+	return templateProviderCodeGraph
+}
+
+func templateInitializationGitignoreBlock(provider string) string {
+	if provider == templateProviderGraphify {
+		return strings.Replace(nexusGitignoreBlock, ".codegraph/\n", ".codegraph/\n"+nexusGraphifyGitignoreLine, 1)
+	}
+	return nexusGitignoreBlock
+}
+
+func templateInitializationCodexBlock(provider string) string {
+	if provider == templateProviderGraphify {
+		return nexusGraphifyMCPBlock
+	}
+	return nexusCodeGraphMCPBlock
+}
+
 func templateInitializationGitignoreWrite(targetRoot string) (TemplateInitializationWrite, error) {
+	return templateInitializationGitignoreWriteFor(targetRoot, templateInitializationProvider(targetRoot))
+}
+
+func mergedTemplateInitializationGitignore(targetRoot string) ([]byte, error) {
+	return mergedTemplateInitializationGitignoreFor(targetRoot, templateInitializationProvider(targetRoot))
+}
+
+func templateInitializationGitignoreWriteFor(targetRoot, provider string) (TemplateInitializationWrite, error) {
 	target := filepath.Join(targetRoot, ".gitignore")
 	data, err := os.ReadFile(target)
 	if os.IsNotExist(err) {
@@ -319,7 +425,7 @@ func templateInitializationGitignoreWrite(targetRoot string) (TemplateInitializa
 	if err != nil {
 		return TemplateInitializationWrite{}, fmt.Errorf("read .gitignore: %w", err)
 	}
-	merged := mergeTemplateInitializationGitignore(string(data))
+	merged := mergeTemplateInitializationGitignore(string(data), templateInitializationGitignoreBlock(provider))
 	if string(data) == string(merged) {
 		return TemplateInitializationWrite{
 			RelativePath: ".gitignore",
@@ -334,19 +440,20 @@ func templateInitializationGitignoreWrite(targetRoot string) (TemplateInitializa
 	}, nil
 }
 
-func mergedTemplateInitializationGitignore(targetRoot string) ([]byte, error) {
+func mergedTemplateInitializationGitignoreFor(targetRoot, provider string) ([]byte, error) {
 	target := filepath.Join(targetRoot, ".gitignore")
+	block := templateInitializationGitignoreBlock(provider)
 	data, err := os.ReadFile(target)
 	if os.IsNotExist(err) {
-		return []byte(nexusGitignoreBlock), nil
+		return []byte(block), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read .gitignore: %w", err)
 	}
-	return mergeTemplateInitializationGitignore(string(data)), nil
+	return mergeTemplateInitializationGitignore(string(data), block), nil
 }
 
-func mergeTemplateInitializationGitignore(existing string) []byte {
+func mergeTemplateInitializationGitignore(existing, block string) []byte {
 	const begin = "# >>> Nexus Agents AI configuration >>>"
 	const end = "# <<< Nexus Agents AI configuration <<<"
 	text := strings.ReplaceAll(existing, "\r\n", "\n")
@@ -358,96 +465,186 @@ func mergeTemplateInitializationGitignore(existing string) []byte {
 	}
 	text = strings.TrimRight(text, "\n")
 	if text == "" {
-		return []byte(nexusGitignoreBlock)
+		return []byte(block)
 	}
-	return []byte(text + "\n\n" + nexusGitignoreBlock)
+	return []byte(text + "\n\n" + block)
 }
 
-func templateInitializationCodexConfigWrite(targetRoot string) (TemplateInitializationWrite, error) {
+func templateInitializationCodexConfigWrite(targetRoot, provider string) (TemplateInitializationWrite, error) {
 	target := filepath.Join(targetRoot, ".codex", "config.toml")
 	data, err := os.ReadFile(target)
 	if os.IsNotExist(err) {
 		return TemplateInitializationWrite{
 			RelativePath: ".codex/config.toml",
 			Action:       "create",
-			Reason:       "Creates the project-scoped CodeGraph MCP server configuration.",
+			Reason:       "Creates the project-scoped structure MCP server configuration.",
 		}, nil
 	}
 	if err != nil {
 		return TemplateInitializationWrite{}, fmt.Errorf("read .codex/config.toml: %w", err)
 	}
-	if strings.Contains(string(data), "# >>> Nexus CodeGraph MCP >>>") {
-		if !strings.Contains(string(data), "# <<< Nexus CodeGraph MCP <<<") {
+	text := string(data)
+	for _, managed := range [][2]string{{codexCodeGraphBegin, codexCodeGraphEnd}, {codexGraphifyBegin, codexGraphifyEnd}} {
+		if strings.Contains(text, managed[0]) && !strings.Contains(text, managed[1]) {
 			return TemplateInitializationWrite{
 				RelativePath: ".codex/config.toml",
 				Action:       "conflict",
-				Reason:       "The Nexus CodeGraph MCP block is incomplete; it will not be overwritten.",
+				Reason:       "A Nexus structure MCP block is incomplete; it will not be overwritten.",
 			}, nil
 		}
-		if string(data) == string(mergeTemplateInitializationCodexConfigText(string(data))) {
+	}
+	if strings.Contains(text, codexCodeGraphBegin) || strings.Contains(text, codexGraphifyBegin) {
+		if text == string(mergeTemplateInitializationCodexConfigText(text, provider)) {
 			return TemplateInitializationWrite{
 				RelativePath: ".codex/config.toml",
 				Action:       "unchanged",
-				Reason:       "The managed CodeGraph MCP configuration is already current.",
+				Reason:       "The managed structure MCP configuration is already current.",
 			}, nil
 		}
 		return TemplateInitializationWrite{
 			RelativePath: ".codex/config.toml",
 			Action:       "update",
-			Reason:       "Refreshes the managed CodeGraph MCP configuration without replacing other project settings.",
+			Reason:       "Refreshes the managed structure MCP configuration without replacing other project settings.",
 		}, nil
 	}
-	if containsCodeGraphMCPTable(string(data)) {
+	table := "[mcp_servers." + provider + "]"
+	if strings.Contains(text, table) || strings.Contains(text, `[mcp_servers."`+provider+`"]`) {
 		return TemplateInitializationWrite{
 			RelativePath: ".codex/config.toml",
 			Action:       "conflict",
-			Reason:       "Project config already defines mcp_servers.codegraph outside the Nexus managed block; it will not be overwritten.",
+			Reason:       "Project config already defines mcp_servers." + provider + " outside the Nexus managed block; it will not be overwritten.",
 		}, nil
 	}
 	return TemplateInitializationWrite{
 		RelativePath: ".codex/config.toml",
 		Action:       "update",
-		Reason:       "Appends the managed CodeGraph MCP configuration without replacing other project settings.",
+		Reason:       "Appends the managed structure MCP configuration without replacing other project settings.",
 	}, nil
 }
 
-func mergedTemplateInitializationCodexConfig(targetRoot string) ([]byte, error) {
+func mergedTemplateInitializationCodexConfig(targetRoot, provider string) ([]byte, error) {
 	target := filepath.Join(targetRoot, ".codex", "config.toml")
 	data, err := os.ReadFile(target)
 	if os.IsNotExist(err) {
-		return []byte(nexusCodeGraphMCPBlock), nil
+		return []byte(templateInitializationCodexBlock(provider)), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read .codex/config.toml: %w", err)
 	}
-	return mergeTemplateInitializationCodexConfigText(string(data)), nil
+	return mergeTemplateInitializationCodexConfigText(string(data), provider), nil
 }
 
-func mergeTemplateInitializationCodexConfigText(existing string) []byte {
-	const begin = "# >>> Nexus CodeGraph MCP >>>"
-	const end = "# <<< Nexus CodeGraph MCP <<<"
+func mergeTemplateInitializationCodexConfigText(existing, provider string) []byte {
 	text := strings.ReplaceAll(existing, "\r\n", "\n")
-	if start := strings.Index(text, begin); start >= 0 {
-		if finish := strings.Index(text[start:], end); finish >= 0 {
-			finish += start + len(end)
-			text = strings.TrimRight(text[:start]+text[finish:], "\n")
+	for _, managed := range [][2]string{{codexCodeGraphBegin, codexCodeGraphEnd}, {codexGraphifyBegin, codexGraphifyEnd}} {
+		start := strings.Index(text, managed[0])
+		if start < 0 {
+			continue
 		}
+		finish := strings.Index(text[start:], managed[1])
+		if finish < 0 {
+			continue
+		}
+		finish += start + len(managed[1])
+		text = strings.TrimRight(text[:start]+text[finish:], "\n")
 	}
+	block := templateInitializationCodexBlock(provider)
 	text = strings.TrimRight(text, "\n")
 	if text == "" {
-		return []byte(nexusCodeGraphMCPBlock)
+		return []byte(block)
 	}
-	return []byte(text + "\n\n" + nexusCodeGraphMCPBlock)
+	return []byte(text + "\n\n" + block)
 }
 
-func containsCodeGraphMCPTable(config string) bool {
-	for _, line := range strings.Split(config, "\n") {
-		switch strings.TrimSpace(line) {
-		case "[mcp_servers.codegraph]", `[mcp_servers."codegraph"]`:
-			return true
+func templateInitializationOpenCodeWrite(targetRoot, provider string) (TemplateInitializationWrite, error) {
+	target := filepath.Join(targetRoot, "opencode.json")
+	data, err := os.ReadFile(target)
+	if os.IsNotExist(err) {
+		return TemplateInitializationWrite{
+			RelativePath: "opencode.json",
+			Action:       "create",
+			Reason:       "Creates the project-scoped MCP configuration for the selected structure tool.",
+		}, nil
+	}
+	if err != nil {
+		return TemplateInitializationWrite{}, fmt.Errorf("read opencode.json: %w", err)
+	}
+	merged, err := openCodeContent(data, provider)
+	if err != nil {
+		return TemplateInitializationWrite{}, err
+	}
+	if string(data) == string(merged) {
+		return TemplateInitializationWrite{
+			RelativePath: "opencode.json",
+			Action:       "unchanged",
+			Reason:       "The project MCP configuration already matches the selected structure tool.",
+		}, nil
+	}
+	return TemplateInitializationWrite{
+		RelativePath: "opencode.json",
+		Action:       "update",
+		Reason:       "Updates the enabled structure MCP server while preserving other OpenCode settings.",
+	}, nil
+}
+
+func mergedTemplateInitializationOpenCode(targetRoot, provider string) ([]byte, error) {
+	target := filepath.Join(targetRoot, "opencode.json")
+	data, err := os.ReadFile(target)
+	if os.IsNotExist(err) {
+		templatePath := resolveDataPath(filepath.Join("templates", "opencode.json"))
+		templateData, readErr := os.ReadFile(templatePath)
+		if readErr != nil {
+			return nil, fmt.Errorf("read template opencode.json: %w", readErr)
+		}
+		if provider != templateProviderGraphify {
+			return templateData, nil
+		}
+		return openCodeContent(templateData, provider)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read opencode.json: %w", err)
+	}
+	return openCodeContent(data, provider)
+}
+
+func openCodeContent(base []byte, provider string) ([]byte, error) {
+	var document map[string]any
+	if err := json.Unmarshal(base, &document); err != nil {
+		return nil, fmt.Errorf("parse opencode.json: %w", err)
+	}
+	mcp, _ := document["mcp"].(map[string]any)
+	if mcp == nil {
+		mcp = map[string]any{}
+	}
+	codeGraph, _ := mcp["codegraph"].(map[string]any)
+	if codeGraph == nil {
+		codeGraph = map[string]any{
+			"type": "local", "command": []string{"codegraph", "serve", "--mcp"}, "timeout": 30000,
 		}
 	}
-	return false
+	if provider == templateProviderGraphify {
+		codeGraph["enabled"] = false
+		graphify, _ := mcp["graphify"].(map[string]any)
+		if graphify == nil {
+			graphify = map[string]any{
+				"type": "local", "command": []string{"graphify-mcp"}, "timeout": 30000,
+			}
+		}
+		graphify["enabled"] = true
+		mcp["graphify"] = graphify
+	} else {
+		codeGraph["enabled"] = true
+		if graphify, ok := mcp["graphify"].(map[string]any); ok {
+			graphify["enabled"] = false
+		}
+	}
+	mcp["codegraph"] = codeGraph
+	document["mcp"] = mcp
+	merged, err := json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(merged, '\n'), nil
 }
 
 func validateTemplateInitializationInput(input TemplateInitializationInput) (string, string, error) {

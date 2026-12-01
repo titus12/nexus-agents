@@ -1,0 +1,28 @@
+{
+  "targets": [
+    {
+      "name": "Kickout",
+      "callers": [
+        {"file": "service/caller.go", "symbol": "CallKickout"}
+      ],
+      "note": "Method nodes carry a leading dot and duplicate names collapse; a miss here is expected."
+    },
+    {
+      "name": "CallKickout",
+      "callers": [
+        {"file": "service/handler.go", "symbol": "Handle"}
+      ]
+    },
+    {
+      "name": "Dispatch",
+      "callers": [
+        {"file": "service/notifier.go", "symbol": "UseDispatch"}
+      ]
+    },
+    {
+      "name": "Notify",
+      "callers": [],
+      "note": "Interface dispatch has no static edge; an empty result must not be read as \"no callers\"."
+    }
+  ]
+}

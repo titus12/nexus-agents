@@ -212,3 +212,81 @@ func TestProfileWarningsDetectsConflictsAndShadowing(t *testing.T) {
 		t.Fatalf("warnings = %#v", warnings)
 	}
 }
+
+func TestProfileProviderExclusive(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider string
+		wantErr  string
+	}{
+		{name: "both-tools", provider: "codegraph,graphify", wantErr: "只能选一种"},
+		{name: "unknown-tool", provider: "bogus", wantErr: "provider"},
+		{name: "graphify", provider: "graphify"},
+		{name: "codegraph", provider: "codegraph"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			profile := DefaultProfile()
+			profile.CodeGraph.Provider = testCase.provider
+			err := ValidateProfile(profile)
+			if testCase.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected provider %q to pass validation: %v", testCase.provider, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", testCase.wantErr, err)
+			}
+
+			root := t.TempDir()
+			saveErr := SaveProfile(root, profile)
+			_, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(ProfileRelativePath)))
+			if testCase.wantErr == "" {
+				if saveErr != nil || statErr != nil {
+					t.Fatalf("valid profile was not saved: save=%v stat=%v", saveErr, statErr)
+				}
+			} else if saveErr == nil {
+				t.Fatalf("invalid profile %q was saved", testCase.provider)
+			} else if !os.IsNotExist(statErr) {
+				t.Fatalf("invalid profile wrote Setting.yaml: stat=%v", statErr)
+			}
+		})
+	}
+}
+
+func TestProfileProviderDefaultsToCodeGraphWithoutRewritingLegacyFile(t *testing.T) {
+	data, err := SerializeProfile(DefaultProfile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]interface{}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	codeGraph := raw["codeGraph"].(map[string]interface{})
+	delete(codeGraph, "provider")
+	stripped, err := yaml.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := ParseProfile(stripped)
+	if err != nil {
+		t.Fatalf("legacy profile without provider must load: %v", err)
+	}
+	if profile.CodeGraph.Provider != "" {
+		t.Fatalf("legacy provider must stay unset in memory, got %q", profile.CodeGraph.Provider)
+	}
+	if !profile.UsesCodeGraph() || profile.UsesGraphify() {
+		t.Fatalf("unset provider must behave as codegraph: %#v", profile.CodeGraph)
+	}
+	roundTrip, err := SerializeProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTripRaw map[string]interface{}
+	if err := yaml.Unmarshal(roundTrip, &roundTripRaw); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := roundTripRaw["codeGraph"].(map[string]interface{})["provider"]; exists {
+		t.Fatalf("legacy profile gained a provider on save:\n%s", roundTrip)
+	}
+}
