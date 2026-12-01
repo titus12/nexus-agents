@@ -9,22 +9,31 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"nexus-agents/internal/knowledgebase"
-	"nexus-agents/internal/knowledgedirectory"
 )
 
+func TestNavigationInstructionsAskForSearchTextInProjectLanguage(t *testing.T) {
+	prompt := navigationInstructions(CompileInput{Language: "zh-CN", ScanManifest: []string{"src/a.go"}})
+	for _, want := range []string{
+		"common queries and searchText in zh-CN",
+		"Keep code identifiers, symbols and paths in their original form",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("navigation prompt missing %q", want)
+		}
+	}
+}
+
 func TestRenderedNavigationTitleIsDistinctAndRelocatable(t *testing.T) {
-	entries := []knowledgedirectory.Entry{{
+	entries := []Entry{{
 		Title:   "Sign in",
 		Queries: []string{"client login"},
-		Targets: []knowledgedirectory.Target{{Kind: "source", Path: "auth.go", Symbol: "Authenticate"}},
+		Targets: []Target{{Kind: "source", Path: "auth.go", Symbol: "Authenticate"}},
 	}}
 	page, err := renderNavigationPage("KnowledgeBase/project/domains/client-session-auth/index.md", "Client Session Authentication", "Routes client login", entries, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata, _, ok := knowledgebase.ParseFrontmatter(string(page))
+	metadata, _, ok := ParseFrontmatter(string(page))
 	if !ok || metadata.Title != "Client Session Authentication — Source Navigation" {
 		t.Fatalf("navigation title = %q, parsed = %v", metadata.Title, ok)
 	}
@@ -33,7 +42,7 @@ func TestRenderedNavigationTitleIsDistinctAndRelocatable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata, _, ok = knowledgebase.ParseFrontmatter(string(relocated))
+	metadata, _, ok = ParseFrontmatter(string(relocated))
 	if !ok || metadata.Title != "Client Session Authentication — Source Navigation" || metadata.Resource != "KnowledgeBase/project/domains/client-session-auth-source-navigation/index.md" {
 		t.Fatalf("relocated navigation metadata = %+v, parsed = %v", metadata, ok)
 	}
@@ -97,9 +106,9 @@ Legacy-style prose that must not appear in the rendered directory.
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination := knowledgedirectory.ProjectDirectory + "/events/index.md"
+	destination := ProjectDirectory + "/events/index.md"
 	content := bundle.Files[destination]
-	entries, err := knowledgedirectory.ParsePage(content)
+	entries, err := ParsePage(content)
 	if !repairSeen || !bundle.Navigation || strings.Contains(string(content), "Legacy-style prose") || len(entries) != 1 || entries[0].Targets[0].Symbol != "Report" {
 		t.Fatalf("unexpected generated page %s", content)
 	}
@@ -107,7 +116,7 @@ Legacy-style prose that must not appear in the rendered directory.
 	if err != nil || !present {
 		t.Fatalf("repair = %v, %v", present, err)
 	}
-	entries, err = knowledgedirectory.ParsePage(repaired[destination])
+	entries, err = ParsePage(repaired[destination])
 	if err != nil || entries[0].Targets[0].Path != "reports.go" || entries[0].Targets[0].Symbol != "Report" {
 		t.Fatalf("renamed navigation = %+v, %v", entries, err)
 	}
@@ -121,6 +130,34 @@ func TestNavigationPlanRejectsUnlistedPathsAndUnknownFields(t *testing.T) {
 		if _, err := parseNavigationPlan([]byte(data), []string{"events.go"}); err == nil {
 			t.Fatalf("invalid plan accepted: %s", data)
 		}
+	}
+}
+
+func TestNavigationPlanDropsInventedPathButKeepsDomain(t *testing.T) {
+	data := `{"domains":[{"slug":"events","title":"Events","summary":"Find source","paths":["events.go","events_login.go"]}]}`
+	plan, err := parseNavigationPlan([]byte(data), []string{"events.go"})
+	if err != nil {
+		t.Fatalf("one invented path should not fail the plan: %v", err)
+	}
+	if len(plan.Domains) != 1 || len(plan.Domains[0].Paths) != 1 || plan.Domains[0].Paths[0] != "events.go" {
+		t.Fatalf("plan = %#v", plan)
+	}
+	if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "events_login.go") {
+		t.Fatalf("warnings = %#v", plan.Warnings)
+	}
+}
+
+func TestNavigationPlanDropsDomainWithoutManifestPaths(t *testing.T) {
+	data := `{"domains":[{"slug":"events","title":"Events","summary":"Find source","paths":["events.go"]},{"slug":"ghost","title":"Ghost","summary":"Invented","paths":["ghost.go"]}]}`
+	plan, err := parseNavigationPlan([]byte(data), []string{"events.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Domains) != 1 || plan.Domains[0].Slug != "events" {
+		t.Fatalf("plan = %#v", plan)
+	}
+	if len(plan.Warnings) != 2 || !strings.Contains(plan.Warnings[1], "ghost") {
+		t.Fatalf("warnings = %#v", plan.Warnings)
 	}
 }
 
@@ -139,7 +176,7 @@ func TestOpenWikiCompactsOversizedNavigationWithoutModelRepair(t *testing.T) {
 		}
 	}
 	draft.WriteString("---\n")
-	if _, err := knowledgedirectory.ParsePage([]byte(draft.String())); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if _, err := ParsePage([]byte(draft.String())); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("fixture should exceed the published size limit: %v", err)
 	}
 	writeFile(t, project, sourcePath, source.String())
@@ -165,7 +202,7 @@ func TestOpenWikiCompactsOversizedNavigationWithoutModelRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	AnnotateProvenance(bundle.Files, strings.Repeat("a", 40), "0.3.3")
-	entries, err := knowledgedirectory.ParsePage(bundle.Files[knowledgedirectory.ProjectDirectory+"/events/index.md"])
+	entries, err := ParsePage(bundle.Files[ProjectDirectory+"/events/index.md"])
 	if err != nil || len(entries) != 6 {
 		t.Fatalf("expected six compacted entries after adding provenance, got %d, %v", len(entries), err)
 	}

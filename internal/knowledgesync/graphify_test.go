@@ -49,53 +49,6 @@ func (f *fakeStructureGraph) calls() int {
 }
 
 func TestGraphifyUnavailableNonFatal(t *testing.T) {
-	t.Run("refresh-failure", func(t *testing.T) {
-		project := initTestRepository(t)
-		writeRepoFile(t, project, "cmd/server/main.go", "package main\n\nfunc main() {}\n")
-		runGit(t, project, "add", ".")
-		runGit(t, project, "commit", "-m", "initial")
-		profile := DefaultProfile()
-		profile.CodeGraph.Provider = CodeGraphProviderGraphify
-		if err := SaveProfile(project, profile); err != nil {
-			t.Fatal(err)
-		}
-		graphPath := filepath.Join(project, "graphify-out", "graph.json")
-		if err := os.MkdirAll(filepath.Dir(graphPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(graphPath, []byte(`{"nodes":[]}`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		graphify := &fakeStructureGraph{status: GraphStatus{Installed: true}, err: context.DeadlineExceeded}
-		service := NewService(ServiceOptions{
-			Store: NewStateStore(t.TempDir()), Compiler: &fakeCompiler{}, Graphify: graphify,
-		})
-		result, err := service.InitializePreview(context.Background(), InitializeRequest{
-			ProjectRequest: ProjectRequest{ProjectID: "p1", ProjectRoot: project},
-		})
-		if err != nil {
-			t.Fatalf("sync must not fail when Graphify refresh fails: %v", err)
-		}
-		if result.Run.Status != "succeeded" {
-			t.Fatalf("run status = %#v", result.Run)
-		}
-		warned := false
-		for _, warning := range result.Run.Warnings {
-			if strings.Contains(warning, "Graphify") {
-				warned = true
-			}
-		}
-		if !warned {
-			t.Fatalf("run warnings must explain the Graphify failure: %#v", result.Run.Warnings)
-		}
-		if _, statErr := os.Stat(graphPath); statErr != nil {
-			t.Fatalf("old graph must remain after a failed refresh: %v", statErr)
-		}
-		if graphify.calls() != 1 {
-			t.Fatalf("expected exactly one refresh trigger, got %d", graphify.calls())
-		}
-	})
-
 	t.Run("command-missing", func(t *testing.T) {
 		client := &GraphifyCLI{LookPath: func() (string, error) { return "", errors.New("not found") }}
 		status := client.Status(t.TempDir())
@@ -204,19 +157,5 @@ func TestGraphifyRefreshProbesVersionOnce(t *testing.T) {
 	defer runner.mu.Unlock()
 	if runner.updates != 1 || runner.versions != 1 {
 		t.Fatalf("updates=%d versions=%d, want 1 update and 1 version probe", runner.updates, runner.versions)
-	}
-}
-
-func TestRefreshStructureGraphHonoursCancelledRun(t *testing.T) {
-	graph := &fakeStructureGraph{}
-	service := &Service{graphify: graph}
-	profile := DefaultProfile()
-	profile.CodeGraph.Provider = CodeGraphProviderGraphify
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	run := SyncRun{}
-	service.refreshStructureGraph(cancelled, ProjectRequest{ProjectID: "p", ProjectRoot: t.TempDir()}, profile, &run)
-	if graph.calls() != 0 {
-		t.Fatalf("refresh ran %d times for a cancelled sync", graph.calls())
 	}
 }

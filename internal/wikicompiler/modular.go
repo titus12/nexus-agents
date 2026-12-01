@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	defaultPlanTimeout   = 60 * time.Minute
-	defaultDomainTimeout = 60 * time.Minute
-	maxPlannedDomains    = 12
-	maxTransientRetries  = 2
+	defaultPlanTimeout    = 60 * time.Minute
+	defaultDomainTimeout  = 60 * time.Minute
+	maxPlannedDomains     = 12
+	maxPlanPathsPerDomain = 12
+	maxTransientRetries   = 2
 )
 
 var domainSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -29,6 +30,9 @@ var domainSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 // domainPlan is the domain list OpenWiki proposes during the planning pass.
 type domainPlan struct {
 	Domains []plannedDomain `json:"domains"`
+	// Warnings records model output that was dropped while parsing the plan.
+	// They never fail the run; the caller surfaces them with the bundle.
+	Warnings []string `json:"-"`
 }
 
 type plannedDomain struct {
@@ -151,6 +155,7 @@ func (o *OpenWiki) compileByDomain(ctx context.Context, input CompileInput, work
 	if err != nil {
 		return GeneratedBundle{}, err
 	}
+	warnings = append(append([]string{}, plan.Warnings...), warnings...)
 	if input.Navigation {
 		if problems := navigationProblems(files, workspace.RepositoryRoot, input.KnowledgeRoot, "", input.ScanManifest); len(problems) > 0 {
 			return GeneratedBundle{}, fmt.Errorf("OpenWiki navigation is invalid: %s", strings.Join(problems, "; "))
@@ -182,8 +187,10 @@ func (o *OpenWiki) compileByDomain(ctx context.Context, input CompileInput, work
 }
 
 func (o *OpenWiki) planDomains(ctx context.Context, input CompileInput, workspace Workspace, cache domainCache) (domainPlan, error) {
-	if plan, ok := cache.loadPlan(); ok {
-		return plan, nil
+	if !input.IgnorePlanCache {
+		if plan, ok := cache.loadPlan(); ok {
+			return plan, nil
+		}
 	}
 	reportProgress(input, 0, 0, "正在规划知识领域")
 	timeout := firstPositive(input.Timeout, defaultPlanTimeout)

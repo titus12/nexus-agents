@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+type CodeGraphClient interface {
+	Summary(projectRoot string) (string, error)
+	Impact(projectRoot string, changedPaths []string, depth int) (CodeGraphImpact, error)
+}
+
+type CodeGraphImpact struct {
+	Tests []string `json:"tests"`
+}
+
 type CodeGraphCommandRunner interface {
 	Run(ctx context.Context, args ...string) ([]byte, error)
 }

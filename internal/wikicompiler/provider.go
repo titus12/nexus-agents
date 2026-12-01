@@ -34,6 +34,10 @@ type CompileInput struct {
 	ModuleTimeout time.Duration
 	// Progress reports modular run progress; total is 0 during planning.
 	Progress func(done, total int, message string)
+	// IgnorePlanCache forces a fresh planning pass even when a plan for the
+	// same revision and scan scope is cached. Finished Domains are still
+	// reused when their slug appears in the new plan.
+	IgnorePlanCache bool
 
 	// singleDomain narrows the contract to one planned Domain in modular runs.
 	singleDomain *plannedDomain

@@ -2,7 +2,6 @@ package wikicompiler
 
 import (
 	"fmt"
-	"nexus-agents/internal/knowledgebase"
 	"os"
 	"path"
 	"path/filepath"
@@ -268,7 +267,7 @@ func ensureDomainRoutingAliases(lines []string, destination, knowledgeRoot strin
 	if aliasesIndex < 0 {
 		return lines
 	}
-	frontmatter, _, ok := knowledgebase.ParseFrontmatter("---\n" + strings.Join(lines, "\n") + "\n---\n")
+	frontmatter, _, ok := ParseFrontmatter("---\n" + strings.Join(lines, "\n") + "\n---\n")
 	if !ok {
 		return lines
 	}
@@ -758,7 +757,7 @@ func domainAliasRepairPaths(files map[string][]byte, knowledgeRoot string) []str
 		if !isDomainIndexDestination(relative, knowledgeRoot) {
 			continue
 		}
-		frontmatter, _, ok := knowledgebase.ParseFrontmatter(string(data))
+		frontmatter, _, ok := ParseFrontmatter(string(data))
 		if !ok || !hasChineseRoutingAlias(frontmatter.Routing.Aliases) || !hasEnglishRoutingAlias(frontmatter.Routing.Aliases) {
 			paths = append(paths, relative)
 		}
@@ -767,7 +766,7 @@ func domainAliasRepairPaths(files map[string][]byte, knowledgeRoot string) []str
 	return paths
 }
 
-func hasChineseRoutingAlias(aliases knowledgebase.RoutingAliases) bool {
+func hasChineseRoutingAlias(aliases RoutingAliases) bool {
 	for _, alias := range append(append([]string{}, aliases.Values...), aliases.ZH...) {
 		if containsCJKText(alias) {
 			return true
@@ -781,7 +780,7 @@ func hasChineseRoutingAlias(aliases knowledgebase.RoutingAliases) bool {
 	return false
 }
 
-func hasEnglishRoutingAlias(aliases knowledgebase.RoutingAliases) bool {
+func hasEnglishRoutingAlias(aliases RoutingAliases) bool {
 	for _, alias := range append(append([]string{}, aliases.Values...), aliases.EN...) {
 		if containsASCIIAlphaText(alias) {
 			return true

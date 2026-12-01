@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"nexus-agents/internal/catalog"
@@ -21,24 +20,6 @@ func directoryProjects(projects []catalog.Project) []knowledgedirectory.Project 
 		}
 	}
 	return result
-}
-
-func (s *Server) handleKnowledgeDirectory(w http.ResponseWriter, r *http.Request, projectID string) {
-	if !allowMethods(w, r, http.MethodGet) {
-		return
-	}
-	projects, _, _, err := s.shadowSearchProjects(projectID, "", "")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	result, err := s.knowledgeSync.FindDirectory(projectID, directoryProjects(projects), directoryProjects(s.store.Projects()), r.URL.Query().Get("q"), limit)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleGlobalKnowledgeRelations(w http.ResponseWriter, r *http.Request, projectID string) {

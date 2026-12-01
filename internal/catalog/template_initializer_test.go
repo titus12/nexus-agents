@@ -384,100 +384,132 @@ func writeTemplateProvider(t *testing.T, root, provider string) {
 	}
 }
 
-func TestTemplateInitializationProvider(t *testing.T) {
-	templateOpenCode, err := os.ReadFile(resolveDataPath(filepath.Join("templates", "opencode.json")))
-	if err != nil {
-		t.Fatal(err)
+func TestTemplateInitializationBothMCP(t *testing.T) {
+	cases := []struct {
+		name      string
+		setup     func(t *testing.T, target string)
+		wantWrite string
+	}{
+		{name: "empty", setup: func(t *testing.T, target string) {}},
+		{
+			name: "custom-open-code",
+			setup: func(t *testing.T, target string) {
+				custom := `{"mcp":{"codegraph":{"enabled":false,"type":"local","command":["custom-codegraph"]}},"instructions":["CUSTOM.md"],"theme":"x"}`
+				if err := os.WriteFile(filepath.Join(target, "opencode.json"), []byte(custom), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantWrite: "update",
+		},
+		{
+			name: "legacy-graphify-provider",
+			setup: func(t *testing.T, target string) {
+				writeTemplateProvider(t, target, "graphify")
+			},
+		},
 	}
-
-	for _, provider := range []string{"", "codegraph"} {
-		name := "unset"
-		if provider != "" {
-			name = provider
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
 			target := t.TempDir()
-			writeTemplateProvider(t, target, provider)
+			testCase.setup(t, target)
+			preview, err := PreviewTemplateInitialization(TemplateInitializationInput{
+				TargetPath: target, ProjectType: TemplateProjectTypeGo,
+			})
+			if err != nil {
+				t.Fatalf("preview: %v", err)
+			}
+			if testCase.wantWrite != "" {
+				assertInitializationAction(t, preview, "opencode.json", testCase.wantWrite)
+			}
 			if _, err := ApplyTemplateInitialization(TemplateInitializationInput{
 				TargetPath: target, ProjectType: TemplateProjectTypeGo,
 			}); err != nil {
 				t.Fatalf("apply: %v", err)
 			}
+
+			var openCode map[string]any
+			data, err := os.ReadFile(filepath.Join(target, "opencode.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &openCode); err != nil {
+				t.Fatalf("decode opencode.json: %v", err)
+			}
+			mcp, _ := openCode["mcp"].(map[string]any)
+			codegraph, _ := mcp["codegraph"].(map[string]any)
+			graphify, _ := mcp["graphify"].(map[string]any)
+			if codegraph["enabled"] != true || graphify["enabled"] != true {
+				t.Fatalf("both structure tools must be enabled: %s", data)
+			}
+			command, _ := graphify["command"].([]any)
+			if !containsStringValues(command, "graphify-mcp", "--graph", "graphify-out/graph.json") {
+				t.Fatalf("graphify command = %#v", command)
+			}
+			if testCase.name == "custom-open-code" {
+				if openCode["theme"] != "x" {
+					t.Fatalf("existing opencode settings were lost: %s", data)
+				}
+			}
+
 			config, err := os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(config) != nexusCodeGraphMCPBlock {
-				t.Fatalf("codegraph Codex config changed:\n%s", config)
+			for _, block := range []string{"# >>> Nexus CodeGraph MCP >>>", "# >>> Nexus Graphify MCP >>>"} {
+				if !strings.Contains(string(config), block) {
+					t.Fatalf("codex config missing %q:\n%s", block, config)
+				}
 			}
-			openCode, err := os.ReadFile(filepath.Join(target, "opencode.json"))
+
+			var mcpDocument map[string]any
+			mcpData, err := os.ReadFile(filepath.Join(target, ".mcp.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(openCode) != string(templateOpenCode) {
-				t.Fatalf("codegraph opencode.json changed:\n%s", openCode)
+			if err := json.Unmarshal(mcpData, &mcpDocument); err != nil {
+				t.Fatalf("decode .mcp.json: %v", err)
 			}
+			servers, _ := mcpDocument["mcpServers"].(map[string]any)
+			if servers["codegraph"] == nil || servers["graphify"] == nil {
+				t.Fatalf(".mcp.json missing structure servers: %s", mcpData)
+			}
+
 			ignore, err := os.ReadFile(filepath.Join(target, ".gitignore"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(ignore), "graphify-out/") {
-				t.Fatalf("codegraph .gitignore must not contain graphify-out/:\n%s", ignore)
+			for _, expected := range []string{".codegraph/", "graphify-out/", ".mcp.json"} {
+				if !strings.Contains(string(ignore), expected) {
+					t.Fatalf(".gitignore missing %q:\n%s", expected, ignore)
+				}
+			}
+
+			rule, err := os.ReadFile(filepath.Join(target, ".claude", "rules", "structure-query-routing.md"))
+			if err != nil {
+				t.Fatalf("read structure-query-routing rule: %v", err)
+			}
+			for _, expected := range []string{"graphify", "CodeGraph", "No unique node match", "非空但不全"} {
+				if !strings.Contains(string(rule), expected) {
+					t.Fatalf("routing rule missing %q:\n%s", expected, rule)
+				}
 			}
 		})
 	}
+}
 
-	t.Run("graphify", func(t *testing.T) {
-		target := t.TempDir()
-		writeTemplateProvider(t, target, "graphify")
-		if _, err := ApplyTemplateInitialization(TemplateInitializationInput{
-			TargetPath: target, ProjectType: TemplateProjectTypeGo,
-		}); err != nil {
-			t.Fatalf("apply: %v", err)
+func containsStringValues(values []any, expected ...string) bool {
+	found := map[string]bool{}
+	for _, value := range values {
+		if text, ok := value.(string); ok {
+			found[text] = true
 		}
-		config, err := os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
-		if err != nil {
-			t.Fatal(err)
+	}
+	for _, value := range expected {
+		if !found[value] {
+			return false
 		}
-		if !strings.Contains(string(config), "graphify-mcp") || strings.Contains(string(config), "codegraph") {
-			t.Fatalf("graphify Codex config is wrong:\n%s", config)
-		}
-		var openCode map[string]any
-		data, err := os.ReadFile(filepath.Join(target, "opencode.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, &openCode); err != nil {
-			t.Fatalf("decode opencode.json: %v", err)
-		}
-		mcp := openCode["mcp"].(map[string]any)
-		graphify := mcp["graphify"].(map[string]any)
-		codegraph := mcp["codegraph"].(map[string]any)
-		if graphify["enabled"] != true || codegraph["enabled"] != false {
-			t.Fatalf("unexpected opencode mcp settings: %s", data)
-		}
-		ignore, err := os.ReadFile(filepath.Join(target, ".gitignore"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(ignore), "graphify-out/") {
-			t.Fatalf("graphify .gitignore must contain graphify-out/:\n%s", ignore)
-		}
-
-		writeTemplateProvider(t, target, "codegraph")
-		if _, err := ApplyTemplateInitialization(TemplateInitializationInput{
-			TargetPath: target, ProjectType: TemplateProjectTypeGo,
-		}); err != nil {
-			t.Fatalf("apply after switching back: %v", err)
-		}
-		config, err = os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(config), "graphify") || !strings.Contains(string(config), "[mcp_servers.codegraph]") {
-			t.Fatalf("switching back left a Graphify block:\n%s", config)
-		}
-	})
+	}
+	return true
 }
 
 func TestTemplateInitializationProviderIncompleteBlockConflicts(t *testing.T) {
@@ -515,31 +547,57 @@ func TestTemplateInitializationProviderIncompleteBlockConflicts(t *testing.T) {
 	}
 }
 
-func TestTemplateInitializationKeepsExistingOpenCodeForDefaultProvider(t *testing.T) {
-	custom := "{\"mcp\":{\"codegraph\":{\"enabled\":false,\"type\":\"local\"}},\"theme\":\"x\"}\n"
-	target := t.TempDir()
-	path := filepath.Join(target, "opencode.json")
-	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	input := TemplateInitializationInput{TargetPath: target, ProjectType: TemplateProjectTypeGo}
-	preview, err := PreviewTemplateInitialization(input)
-	if err != nil {
-		t.Fatalf("preview: %v", err)
-	}
-	for _, write := range preview.Writes {
-		if write.RelativePath == "opencode.json" && write.Action != "conflict" {
-			t.Fatalf("opencode.json action = %q, want conflict", write.Action)
-		}
-	}
-	if _, err := ApplyTemplateInitialization(input); err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != custom {
-		t.Fatalf("existing opencode.json was rewritten:\n%s", got)
+func TestTemplateInitializationNoLegacyKB(t *testing.T) {
+	for _, projectType := range []string{TemplateProjectTypeGo, TemplateProjectTypeUnity} {
+		t.Run(projectType, func(t *testing.T) {
+			target := t.TempDir()
+			preview, err := PreviewTemplateInitialization(TemplateInitializationInput{TargetPath: target, ProjectType: projectType})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, write := range preview.Writes {
+				if strings.Contains(write.RelativePath, "kb-maintenance") ||
+					strings.Contains(write.RelativePath, "kb-system-curator") ||
+					strings.Contains(write.RelativePath, "KnowledgeBase/framework/") {
+					t.Fatalf("legacy knowledge path planned: %#v", write)
+				}
+			}
+			protected := map[string]bool{}
+			for _, write := range preview.Writes {
+				if write.Action == "protected" {
+					protected[write.RelativePath] = true
+				}
+			}
+			if !protected["KnowledgeBase/project/"] || !isProtectedTemplateInitializationPath("KnowledgeBase/Setting.yaml") {
+				t.Fatalf("protected KnowledgeBase paths missing: %#v", preview.Writes)
+			}
+			foundRetrieval := false
+			for _, write := range preview.Writes {
+				if strings.Contains(write.RelativePath, "nexus-knowledge-retrieval") {
+					foundRetrieval = true
+				}
+			}
+			if !foundRetrieval {
+				t.Fatalf("nexus-knowledge-retrieval skill missing from initialization")
+			}
+			if _, err := ApplyTemplateInitialization(TemplateInitializationInput{TargetPath: target, ProjectType: projectType}); err != nil {
+				t.Fatal(err)
+			}
+			for _, relative := range []string{
+				".agents/skills/kb-maintenance",
+				".agents/skills/kb-system-curator",
+				"KnowledgeBase/framework",
+			} {
+				if _, err := os.Stat(filepath.Join(target, filepath.FromSlash(relative))); !os.IsNotExist(err) {
+					t.Fatalf("legacy path %s was initialized", relative)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(target, ".agents", "skills", "nexus-knowledge-retrieval", "SKILL.md")); err != nil {
+				t.Fatalf("nexus-knowledge-retrieval was not initialized: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(target, "KnowledgeBase", "Setting.yaml")); !os.IsNotExist(err) {
+				t.Fatalf("Setting.yaml must stay project-owned and untouched by initialization")
+			}
+		})
 	}
 }

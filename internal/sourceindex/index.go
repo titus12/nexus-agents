@@ -670,3 +670,9 @@ func boolValue(value bool) string {
 	}
 	return "0"
 }
+
+// SearchUnits exposes the same tokenization the raw index uses so other
+// lightweight search surfaces (the knowledge map) stay consistent with it.
+func SearchUnits(query string) []string {
+	return searchUnits(query)
+}

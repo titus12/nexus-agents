@@ -73,12 +73,6 @@ if (args["list-global"]) {
   if (!response.ok) throw new Error(await response.text());
   console.log(`Removed global relation ${args["remove-global"]}`);
 } else {
-  const params = new URLSearchParams({ q: query, limit: String(args.limit || "4") });
-  const result = await requestJson(`${knowledge}/directory?${params}`);
-  const projectIds = new Set(result.entries.flatMap((entry) => entry.targets.map((target) => target.projectId)));
-  const projectRoots = Object.fromEntries(projects
-    .filter((item) => projectIds.has(item.id))
-    .map((item) => [item.id, item.localPath || item.path]));
   const retrievalParams = new URLSearchParams({
     q: query,
     mode: "context",
@@ -88,13 +82,21 @@ if (args["list-global"]) {
   // diagnostics always describe the content printed here.
   let loadedKnowledgeMarkdown = "";
   let diagnostics = null;
+  let projectIds = [project.id];
   try {
     const retrieval = await requestJson(`${knowledge}/retrieve?${retrievalParams}`);
     loadedKnowledgeMarkdown = retrieval.loadedKnowledgeMarkdown ?? "";
     diagnostics = retrieval.diagnostics ?? null;
+    if (Array.isArray(retrieval.projectIds) && retrieval.projectIds.length > 0) {
+      projectIds = retrieval.projectIds;
+    }
   } catch (error) {
     diagnostics = { error: String(error.message || error) };
   }
-  console.log(JSON.stringify({ query, projectRoots, entries: result.entries, loadedKnowledgeMarkdown, diagnostics }, null, 2));
+  const searched = new Set(projectIds)
+  const projectRoots = Object.fromEntries(projects
+    .filter((item) => searched.has(item.id))
+    .map((item) => [item.id, item.localPath || item.path]));
+  console.log(JSON.stringify({ query, projectRoots, entries: [], loadedKnowledgeMarkdown, diagnostics }, null, 2));
 }
 

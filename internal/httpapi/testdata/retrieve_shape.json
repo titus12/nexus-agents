@@ -1,0 +1,158 @@
+{
+  "confidence": null,
+  "degraded": null,
+  "diagnostics": {
+    "complete": null,
+    "degraded": null,
+    "notSearched": [
+      {
+        "projectId": null,
+        "reason": null
+      }
+    ],
+    "searched": [
+      {
+        "hits": {
+          "knowledge": null,
+          "raw": null
+        },
+        "knowledgeBase": {
+          "degraded": null,
+          "engine": null,
+          "reason": null
+        },
+        "projectId": null,
+        "rawIndex": {
+          "reason": null,
+          "refreshedAt": null,
+          "state": null,
+          "truncated": null
+        },
+        "reason": null
+      }
+    ],
+    "zeroHit": null
+  },
+  "engine": null,
+  "fallbackReason": null,
+  "loadedKnowledgeMarkdown": null,
+  "matchedAlias": {
+    "alias": null,
+    "domain": null,
+    "pairedAlias": null,
+    "source": null
+  },
+  "matchedDomain": null,
+  "missingFiles": [
+    null
+  ],
+  "mode": null,
+  "normalizedQuery": null,
+  "omitted": [
+    {
+      "path": null,
+      "reason": null
+    }
+  ],
+  "optional": [
+    {
+      "domain": null,
+      "endLine": null,
+      "heading": null,
+      "path": null,
+      "projectId": null,
+      "reasons": [
+        null
+      ],
+      "required": null,
+      "revision": null,
+      "score": null,
+      "snippet": null,
+      "sourceId": null,
+      "startLine": null,
+      "title": null,
+      "tokens": null,
+      "type": null
+    }
+  ],
+  "projectIds": [
+    null
+  ],
+  "query": null,
+  "queryRewrite": {
+    "englishQuery": null,
+    "error": null,
+    "keywords": [
+      null
+    ],
+    "model": null,
+    "originalQuery": null,
+    "triggered": null,
+    "used": null
+  },
+  "reason": null,
+  "related": [
+    {
+      "domain": null,
+      "endLine": null,
+      "heading": null,
+      "path": null,
+      "projectId": null,
+      "reasons": [
+        null
+      ],
+      "required": null,
+      "revision": null,
+      "score": null,
+      "snippet": null,
+      "sourceId": null,
+      "startLine": null,
+      "title": null,
+      "tokens": null,
+      "type": null
+    }
+  ],
+  "required": [
+    {
+      "domain": null,
+      "endLine": null,
+      "heading": null,
+      "path": null,
+      "projectId": null,
+      "reasons": [
+        null
+      ],
+      "required": null,
+      "revision": null,
+      "score": null,
+      "snippet": null,
+      "sourceId": null,
+      "startLine": null,
+      "title": null,
+      "tokens": null,
+      "type": null
+    }
+  ],
+  "routingDocuments": [
+    null
+  ],
+  "scope": null,
+  "sources": [
+    {
+      "path": null,
+      "projectId": null,
+      "revision": null,
+      "score": null,
+      "snippet": null,
+      "sourceId": null,
+      "title": null
+    }
+  ],
+  "terms": [
+    null
+  ],
+  "tokenBudget": {
+    "maxTokens": null,
+    "usedTokens": null
+  }
+}

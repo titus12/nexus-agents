@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"nexus-agents/internal/knowledgebase"
 )
 
 type UserSkillTarget struct {
@@ -218,13 +216,13 @@ func (s *UserSkillService) readSource(id string) (userSkillSource, error) {
 	if err != nil {
 		return userSkillSource{}, err
 	}
-	frontmatter, _, _ := knowledgebase.ParseFrontmatter(string(raw))
+	description := parseUserSkillDescription(string(raw))
 	return userSkillSource{
 		Dir:         dir,
 		Hash:        hash,
 		FileCount:   fileCount,
 		Name:        id,
-		Description: strings.TrimSpace(frontmatter.Description),
+		Description: description,
 	}, nil
 }
 
@@ -479,4 +477,25 @@ func ignoredUserSkillFile(name string) bool {
 		return true
 	}
 	return strings.HasSuffix(strings.ToLower(name), ".pyc")
+}
+
+func parseUserSkillDescription(content string) string {
+	text := strings.ReplaceAll(content, "\r\n", "\n")
+	text = strings.TrimPrefix(text, "\ufeff")
+	text = strings.TrimLeft(text, " \t\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return ""
+	}
+	end := strings.Index(text[4:], "\n---")
+	if end < 0 {
+		return ""
+	}
+	for _, line := range strings.Split(text[4:4+end], "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(key) != "description" {
+			continue
+		}
+		return strings.TrimSpace(strings.Trim(strings.TrimSpace(value), "\"'"))
+	}
+	return ""
 }

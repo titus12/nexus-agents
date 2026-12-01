@@ -12,49 +12,35 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"unicode"
-
-	"nexus-agents/internal/knowledgegraph/gbrain"
 
 	"gopkg.in/yaml.v3"
+
+	"nexus-agents/internal/knowledgemap"
 )
 
 const (
-	ProfileVersion                = 1
-	ProfileRelativePath           = "KnowledgeBase/Setting.yaml"
-	DefaultKnowledgeRoot          = "KnowledgeBase/project"
-	TestedOpenWikiVersion         = "0.3.3"
-	TestedKnowledgeGraphProvider  = "gbrain"
-	TestedGBrainVersion           = gbrain.TestedVersion
-	DefaultMaxFilesPerUpdate      = 200
-	DefaultOpenWikiTimeoutMinutes = 60
+	ProfileVersion           = 1
+	ProfileRelativePath      = "KnowledgeBase/Setting.yaml"
+	DefaultKnowledgeRoot     = "KnowledgeBase/project"
+	DefaultMaxFilesPerUpdate = 200
 )
 
 var ErrProfileNotFound = errors.New("knowledge sync profile not found")
 
-// DefaultScanExtensions is the legacy direct-scan scope: git-managed source
-// code files. Projects can widen it through scan.extensions.
 var DefaultScanExtensions = []string{"cs", "go"}
 
-// DefaultPolicyDiscoveryExtensions is used only while proposing a new scan
-// policy. The reviewed profile still decides which of these candidates are
-// included in normal OpenWiki runs.
-var DefaultPolicyDiscoveryExtensions = []string{
-	"cs", "go", "md", "mdx", "rst", "adoc", "json", "asmdef",
-	"csproj", "sln", "mod", "toml", "xml", "gradle",
+type Profile struct {
+	Version   int               `json:"version" yaml:"version"`
+	Knowledge KnowledgeSettings `json:"knowledge" yaml:"knowledge"`
+	Scan      ScanSettings      `json:"scan" yaml:"scan"`
+	CodeGraph CodeGraphSettings `json:"codeGraph" yaml:"codeGraph"`
+	Migration MigrationSettings `json:"migration,omitempty" yaml:"migration,omitempty"`
+
+	parseWarnings []string `json:"-" yaml:"-"`
 }
 
-type Profile struct {
-	Version        int                    `json:"version" yaml:"version"`
-	Knowledge      KnowledgeSettings      `json:"knowledge" yaml:"knowledge"`
-	Discovery      DiscoverySettings      `json:"discovery" yaml:"discovery"`
-	Scan           ScanSettings           `json:"scan" yaml:"scan"`
-	Instructions   InstructionSettings    `json:"instructions" yaml:"instructions"`
-	CodeGraph      CodeGraphSettings      `json:"codeGraph" yaml:"codeGraph"`
-	OpenWiki       OpenWikiSettings       `json:"openWiki" yaml:"openWiki"`
-	KnowledgeGraph KnowledgeGraphSettings `json:"knowledgeGraph" yaml:"knowledgeGraph"`
-	Schedule       ScheduleSettings       `json:"schedule" yaml:"schedule"`
-	Ownership      OwnershipSettings      `json:"ownership" yaml:"ownership"`
+type MigrationSettings struct {
+	Version int `json:"version" yaml:"version"`
 }
 
 type KnowledgeSettings struct {
@@ -62,14 +48,6 @@ type KnowledgeSettings struct {
 	Language      string `json:"language" yaml:"language"`
 	UpdateMode    string `json:"updateMode" yaml:"updateMode"`
 	DefaultBranch string `json:"defaultBranch" yaml:"defaultBranch"`
-}
-
-type DiscoverySettings struct {
-	Strategy              string `json:"strategy" yaml:"strategy"`
-	GeneratedFromRevision string `json:"generatedFromRevision" yaml:"generatedFromRevision"`
-	GeneratedAt           string `json:"generatedAt" yaml:"generatedAt"`
-	Reviewed              bool   `json:"reviewed" yaml:"reviewed"`
-	ReviewedBy            string `json:"reviewedBy" yaml:"reviewedBy"`
 }
 
 type ScanSettings struct {
@@ -95,104 +73,12 @@ type ScanLimits struct {
 	MaxFilesPerUpdate int `json:"maxFilesPerUpdate" yaml:"maxFilesPerUpdate"`
 }
 
-type InstructionSettings struct {
-	RequiredTopics []string `json:"requiredTopics" yaml:"requiredTopics"`
-	Additional     string   `json:"additional" yaml:"additional"`
-}
-
-const (
-	CodeGraphProviderCodeGraph = "codegraph"
-	CodeGraphProviderGraphify  = "graphify"
-)
-
 type CodeGraphSettings struct {
-	Enabled             bool   `json:"enabled" yaml:"enabled"`
-	Provider            string `json:"provider,omitempty" yaml:"provider,omitempty"`
-	ImpactDepth         int    `json:"impactDepth" yaml:"impactDepth"`
-	IncludeCallers      bool   `json:"includeCallers" yaml:"includeCallers"`
-	IncludeCallees      bool   `json:"includeCallees" yaml:"includeCallees"`
-	IncludeRelatedTests bool   `json:"includeRelatedTests" yaml:"includeRelatedTests"`
-}
-
-// ProviderValue returns the effective structure tool. An absent provider keeps
-// the legacy CodeGraph behaviour without rewriting the stored profile.
-func (s CodeGraphSettings) ProviderValue() string {
-	value := strings.ToLower(strings.TrimSpace(s.Provider))
-	if value == "" {
-		return CodeGraphProviderCodeGraph
-	}
-	return value
-}
-
-func (p Profile) UsesCodeGraph() bool {
-	return p.CodeGraph.ProviderValue() == CodeGraphProviderCodeGraph
-}
-
-func (p Profile) UsesGraphify() bool {
-	return p.CodeGraph.ProviderValue() == CodeGraphProviderGraphify
-}
-
-type OpenWikiSettings struct {
-	Enabled        bool   `json:"enabled" yaml:"enabled"`
-	Version        string `json:"version" yaml:"version"`
-	TimeoutMinutes int    `json:"timeoutMinutes" yaml:"timeoutMinutes"`
-}
-
-type KnowledgeGraphSettings struct {
-	Enabled   bool                            `json:"enabled" yaml:"enabled"`
-	Provider  string                          `json:"provider" yaml:"provider"`
-	Version   string                          `json:"version" yaml:"version"`
-	Brain     string                          `json:"brain" yaml:"brain"`
-	SourceID  string                          `json:"sourceId" yaml:"sourceId"`
-	Engine    string                          `json:"engine" yaml:"engine"`
-	Transport string                          `json:"transport" yaml:"transport"`
-	Sync      KnowledgeGraphSyncSettings      `json:"sync" yaml:"sync"`
-	Export    KnowledgeGraphExportSettings    `json:"export" yaml:"export"`
-	Query     KnowledgeGraphQuerySettings     `json:"query" yaml:"query"`
-	Synthesis KnowledgeGraphSynthesisSettings `json:"synthesis" yaml:"synthesis"`
-	Gaps      KnowledgeGraphGapSettings       `json:"gaps" yaml:"gaps"`
-}
-
-type KnowledgeGraphSyncSettings struct {
-	OnProposalApplied    bool `json:"onProposalApplied" yaml:"onProposalApplied"`
-	CommittedChangesOnly bool `json:"committedChangesOnly" yaml:"committedChangesOnly"`
-	RetryMinutes         int  `json:"retryMinutes" yaml:"retryMinutes"`
-	MaxRetries           int  `json:"maxRetries" yaml:"maxRetries"`
-}
-
-type KnowledgeGraphExportSettings struct {
-	IncludeDomains          bool `json:"includeDomains" yaml:"includeDomains"`
-	IncludeFeatures         bool `json:"includeFeatures" yaml:"includeFeatures"`
-	IncludeCodeFacts        bool `json:"includeCodeFacts" yaml:"includeCodeFacts"`
-	IncludeExternalEvidence bool `json:"includeExternalEvidence" yaml:"includeExternalEvidence"`
-}
-
-type KnowledgeGraphQuerySettings struct {
-	TimeoutSeconds int  `json:"timeoutSeconds" yaml:"timeoutSeconds"`
-	MaxResults     int  `json:"maxResults" yaml:"maxResults"`
-	MaxGraphDepth  int  `json:"maxGraphDepth" yaml:"maxGraphDepth"`
-	ShadowEnabled  bool `json:"shadowEnabled" yaml:"shadowEnabled"`
-}
-
-type KnowledgeGraphSynthesisSettings struct {
-	Enabled   bool `json:"enabled" yaml:"enabled"`
-	Automatic bool `json:"automatic" yaml:"automatic"`
-}
-
-type KnowledgeGraphGapSettings struct {
-	Enabled        bool `json:"enabled" yaml:"enabled"`
-	CreateProposal bool `json:"createProposal" yaml:"createProposal"`
-}
-
-type ScheduleSettings struct {
-	Enabled              bool `json:"enabled" yaml:"enabled"`
-	IntervalMinutes      int  `json:"intervalMinutes" yaml:"intervalMinutes"`
-	CommittedChangesOnly bool `json:"committedChangesOnly" yaml:"committedChangesOnly"`
-}
-
-type OwnershipSettings struct {
-	Owners          []string `json:"owners" yaml:"owners"`
-	RequireApproval bool     `json:"requireApproval" yaml:"requireApproval"`
+	Enabled             bool `json:"enabled" yaml:"enabled"`
+	ImpactDepth         int  `json:"impactDepth" yaml:"impactDepth"`
+	IncludeCallers      bool `json:"includeCallers" yaml:"includeCallers"`
+	IncludeCallees      bool `json:"includeCallees" yaml:"includeCallees"`
+	IncludeRelatedTests bool `json:"includeRelatedTests" yaml:"includeRelatedTests"`
 }
 
 func DefaultProfile() Profile {
@@ -200,47 +86,35 @@ func DefaultProfile() Profile {
 		Version: ProfileVersion,
 		Knowledge: KnowledgeSettings{
 			Root:          DefaultKnowledgeRoot,
-			Language:      "zh-CN",
+			Language:      knowledgemap.DefaultLanguage,
 			UpdateMode:    "proposal",
 			DefaultBranch: "develop",
 		},
-		Discovery: DiscoverySettings{Strategy: "ai-assisted"},
 		Scan: ScanSettings{
 			Source:     "git-tracked",
 			Extensions: append([]string(nil), DefaultScanExtensions...),
 			Rules:      []ScanRule{},
 			Limits:     ScanLimits{MaxFileSizeKB: 512, MaxFilesPerRun: 3000, MaxFilesPerUpdate: DefaultMaxFilesPerUpdate},
 		},
-		Instructions: InstructionSettings{
-			RequiredTopics: []string{"service-responsibility", "integration-boundaries", "data-ownership", "verification-paths"},
-		},
 		CodeGraph: CodeGraphSettings{
-			Enabled: true, Provider: CodeGraphProviderCodeGraph, ImpactDepth: 2,
+			Enabled: true, ImpactDepth: 2,
 			IncludeCallers: true, IncludeCallees: true, IncludeRelatedTests: true,
 		},
-		OpenWiki: OpenWikiSettings{Enabled: true, Version: TestedOpenWikiVersion, TimeoutMinutes: DefaultOpenWikiTimeoutMinutes},
-		KnowledgeGraph: KnowledgeGraphSettings{
-			Enabled:   true,
-			Provider:  TestedKnowledgeGraphProvider,
-			Version:   TestedGBrainVersion,
-			Brain:     "nexus-development",
-			SourceID:  "project:auto",
-			Engine:    "pglite",
-			Transport: "stdio",
-			Sync: KnowledgeGraphSyncSettings{
-				OnProposalApplied: true, CommittedChangesOnly: true, RetryMinutes: 5, MaxRetries: 5,
-			},
-			Export: KnowledgeGraphExportSettings{
-				IncludeDomains: true, IncludeFeatures: true,
-			},
-			Query: KnowledgeGraphQuerySettings{
-				TimeoutSeconds: 10, MaxResults: 20, MaxGraphDepth: 3, ShadowEnabled: true,
-			},
-			Gaps: KnowledgeGraphGapSettings{CreateProposal: true},
-		},
-		Schedule:  ScheduleSettings{Enabled: false, IntervalMinutes: 30, CommittedChangesOnly: true},
-		Ownership: OwnershipSettings{Owners: []string{}, RequireApproval: true},
 	}
+}
+
+// MapLanguage reports the language project knowledge is written in. It comes
+// from knowledge.language in KnowledgeBase/Setting.yaml; a missing or unreadable
+// profile falls back to knowledgemap.DefaultLanguage.
+func MapLanguage(projectRoot string) string {
+	profile, err := LoadProfile(projectRoot)
+	if err != nil {
+		return knowledgemap.DefaultLanguage
+	}
+	if language := strings.TrimSpace(profile.Knowledge.Language); language != "" {
+		return language
+	}
+	return knowledgemap.DefaultLanguage
 }
 
 func LoadProfile(projectRoot string) (Profile, error) {
@@ -255,11 +129,17 @@ func LoadProfile(projectRoot string) (Profile, error) {
 }
 
 func ParseProfile(data []byte) (Profile, error) {
+	issues := inspectProfileDocument(data)
+	if len(issues.typeErrors) > 0 {
+		return Profile{}, fmt.Errorf("parse %s: %s", ProfileRelativePath, strings.Join(issues.typeErrors, "; "))
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
 	var profile Profile
 	if err := decoder.Decode(&profile); err != nil {
 		return Profile{}, fmt.Errorf("parse %s: %w", ProfileRelativePath, err)
+	}
+	for _, key := range issues.unknown {
+		profile.parseWarnings = append(profile.parseWarnings, fmt.Sprintf("忽略了未知配置项：%s", key))
 	}
 	normalizeProfile(&profile)
 	if err := ValidateProfile(profile); err != nil {
@@ -303,7 +183,7 @@ func ValidateProfile(profile Profile) error {
 		return fmt.Errorf("unsupported profile version %d", profile.Version)
 	}
 	if profile.Knowledge.Root != DefaultKnowledgeRoot {
-		return fmt.Errorf("knowledge.root must be %s in the first release", DefaultKnowledgeRoot)
+		return fmt.Errorf("knowledge.root must be %s", DefaultKnowledgeRoot)
 	}
 	if profile.Knowledge.UpdateMode != "proposal" {
 		return fmt.Errorf("knowledge.updateMode must be proposal")
@@ -328,78 +208,16 @@ func ValidateProfile(profile Profile) error {
 	if profile.Scan.Limits.MaxFilesPerUpdate < 1 || profile.Scan.Limits.MaxFilesPerUpdate > 50000 {
 		return fmt.Errorf("scan.limits.maxFilesPerUpdate must be between 1 and 50000")
 	}
-	if profile.OpenWiki.TimeoutMinutes < 5 || profile.OpenWiki.TimeoutMinutes > 120 {
-		return fmt.Errorf("openWiki.timeoutMinutes must be between 5 and 120")
-	}
-	if profile.Schedule.IntervalMinutes < 1 || profile.Schedule.IntervalMinutes > 10080 {
-		return fmt.Errorf("schedule.intervalMinutes must be between 1 and 10080")
-	}
-	if !profile.Schedule.CommittedChangesOnly {
-		return fmt.Errorf("schedule.committedChangesOnly must be true in the first release")
-	}
-	if profile.OpenWiki.Enabled && strings.TrimSpace(profile.OpenWiki.Version) == "" {
-		return fmt.Errorf("openWiki.version is required when OpenWiki is enabled")
-	}
-	if err := validateCodeGraphProvider(profile.CodeGraph.Provider); err != nil {
-		return err
+	for index, rule := range profile.Scan.Rules {
+		if err := validateRelativePattern(rule.Pattern); err != nil {
+			return fmt.Errorf("scan.rules[%d]: %w", index, err)
+		}
 	}
 	if profile.CodeGraph.ImpactDepth < 0 || profile.CodeGraph.ImpactDepth > 5 {
 		return fmt.Errorf("codeGraph.impactDepth must be between 0 and 5")
 	}
-	if profile.KnowledgeGraph.Enabled {
-		if profile.KnowledgeGraph.Provider != TestedKnowledgeGraphProvider {
-			return fmt.Errorf("knowledgeGraph.provider must be %s in the PGLite release", TestedKnowledgeGraphProvider)
-		}
-		if profile.KnowledgeGraph.Version != TestedGBrainVersion {
-			return fmt.Errorf("knowledgeGraph.version must be the tested GBrain version %s", TestedGBrainVersion)
-		}
-		if profile.KnowledgeGraph.Brain == "" {
-			return fmt.Errorf("knowledgeGraph.brain is required")
-		}
-		if profile.KnowledgeGraph.SourceID == "" {
-			return fmt.Errorf("knowledgeGraph.sourceId is required")
-		}
-		if profile.KnowledgeGraph.Engine != "pglite" {
-			return fmt.Errorf("knowledgeGraph.engine must be pglite in the local release")
-		}
-		if profile.KnowledgeGraph.Transport != "stdio" {
-			return fmt.Errorf("knowledgeGraph.transport must be stdio in the local release")
-		}
-		if !profile.KnowledgeGraph.Sync.CommittedChangesOnly {
-			return fmt.Errorf("knowledgeGraph.sync.committedChangesOnly must be true")
-		}
-		if profile.KnowledgeGraph.Sync.RetryMinutes < 1 || profile.KnowledgeGraph.Sync.RetryMinutes > 10080 {
-			return fmt.Errorf("knowledgeGraph.sync.retryMinutes must be between 1 and 10080")
-		}
-		if profile.KnowledgeGraph.Sync.MaxRetries < 0 || profile.KnowledgeGraph.Sync.MaxRetries > 100 {
-			return fmt.Errorf("knowledgeGraph.sync.maxRetries must be between 0 and 100")
-		}
-		if profile.KnowledgeGraph.Query.TimeoutSeconds < 1 || profile.KnowledgeGraph.Query.TimeoutSeconds > 300 {
-			return fmt.Errorf("knowledgeGraph.query.timeoutSeconds must be between 1 and 300")
-		}
-		if profile.KnowledgeGraph.Query.MaxResults < 1 || profile.KnowledgeGraph.Query.MaxResults > 500 {
-			return fmt.Errorf("knowledgeGraph.query.maxResults must be between 1 and 500")
-		}
-		if profile.KnowledgeGraph.Query.MaxGraphDepth < 1 || profile.KnowledgeGraph.Query.MaxGraphDepth > 10 {
-			return fmt.Errorf("knowledgeGraph.query.maxGraphDepth must be between 1 and 10")
-		}
-		if profile.KnowledgeGraph.Synthesis.Automatic && !profile.KnowledgeGraph.Synthesis.Enabled {
-			return fmt.Errorf("knowledgeGraph.synthesis.automatic requires synthesis.enabled")
-		}
-	}
-	if len(profile.Scan.Rules) > 500 {
-		return fmt.Errorf("scan.rules exceeds the 500 rule limit")
-	}
-	for index, rule := range profile.Scan.Rules {
-		if rule.Action != "include" && rule.Action != "exclude" {
-			return fmt.Errorf("scan.rules[%d].action must be include or exclude", index)
-		}
-		if err := validateRelativePattern(rule.Pattern); err != nil {
-			return fmt.Errorf("scan.rules[%d].pattern: %w", index, err)
-		}
-	}
-	if len(profile.Instructions.Additional) > 20000 {
-		return fmt.Errorf("instructions.additional exceeds 20000 characters")
+	if profile.Migration.Version < 0 || profile.Migration.Version > 1 {
+		return fmt.Errorf("migration.version must be 0 or 1")
 	}
 	return nil
 }
@@ -407,9 +225,13 @@ func ValidateProfile(profile Profile) error {
 func normalizeProfile(profile *Profile) {
 	profile.Knowledge.Root = normalizeRelativePath(profile.Knowledge.Root)
 	profile.Knowledge.Language = strings.TrimSpace(profile.Knowledge.Language)
+	if profile.Knowledge.Language == "" {
+		// Project knowledge defaults to Chinese; an empty or absent setting is
+		// treated as the default rather than "no language".
+		profile.Knowledge.Language = knowledgemap.DefaultLanguage
+	}
 	profile.Knowledge.UpdateMode = strings.ToLower(strings.TrimSpace(profile.Knowledge.UpdateMode))
 	profile.Knowledge.DefaultBranch = strings.TrimSpace(profile.Knowledge.DefaultBranch)
-	profile.Discovery.Strategy = strings.TrimSpace(profile.Discovery.Strategy)
 	profile.Scan.Source = strings.ToLower(strings.TrimSpace(profile.Scan.Source))
 	profile.Scan.Extensions = normalizeExtensions(profile.Scan.Extensions)
 	if profile.Scan.Limits.MaxFilesPerUpdate <= 0 {
@@ -425,49 +247,35 @@ func normalizeProfile(profile *Profile) {
 	if profile.Scan.Rules == nil {
 		profile.Scan.Rules = []ScanRule{}
 	}
-	profile.Instructions.RequiredTopics = uniqueSorted(profile.Instructions.RequiredTopics)
-	profile.Instructions.Additional = strings.TrimSpace(profile.Instructions.Additional)
-	profile.CodeGraph.Provider = strings.ToLower(strings.TrimSpace(profile.CodeGraph.Provider))
-	profile.OpenWiki.Version = strings.TrimPrefix(strings.TrimSpace(profile.OpenWiki.Version), "v")
-	if profile.OpenWiki.TimeoutMinutes <= 0 {
-		profile.OpenWiki.TimeoutMinutes = DefaultOpenWikiTimeoutMinutes
+}
+
+func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".tmp-*")
+	if err != nil {
+		return err
 	}
-	profile.KnowledgeGraph.Provider = strings.ToLower(strings.TrimSpace(profile.KnowledgeGraph.Provider))
-	profile.KnowledgeGraph.Version = strings.TrimPrefix(strings.TrimSpace(profile.KnowledgeGraph.Version), "v")
-	profile.KnowledgeGraph.Brain = strings.TrimSpace(profile.KnowledgeGraph.Brain)
-	profile.KnowledgeGraph.SourceID = strings.TrimSpace(profile.KnowledgeGraph.SourceID)
-	profile.KnowledgeGraph.Engine = strings.ToLower(strings.TrimSpace(profile.KnowledgeGraph.Engine))
-	profile.KnowledgeGraph.Transport = strings.ToLower(strings.TrimSpace(profile.KnowledgeGraph.Transport))
-	profile.Ownership.Owners = uniqueSorted(profile.Ownership.Owners)
-	if profile.Ownership.Owners == nil {
-		profile.Ownership.Owners = []string{}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
 	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 var scanExtensionPattern = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
-
-func validateCodeGraphProvider(value string) error {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	if normalized == "" || normalized == CodeGraphProviderCodeGraph || normalized == CodeGraphProviderGraphify {
-		return nil
-	}
-	parts := strings.FieldsFunc(normalized, func(r rune) bool {
-		return r == ',' || r == '/' || r == '|' || r == ';' || unicode.IsSpace(r)
-	})
-	hasCodeGraph, hasGraphify := false, false
-	for _, part := range parts {
-		switch part {
-		case CodeGraphProviderCodeGraph:
-			hasCodeGraph = true
-		case CodeGraphProviderGraphify:
-			hasGraphify = true
-		}
-	}
-	if hasCodeGraph && hasGraphify {
-		return fmt.Errorf("同一项目只能选一种结构能力：CodeGraph 或 Graphify（codeGraph.provider）")
-	}
-	return fmt.Errorf("codeGraph.provider must be codegraph or graphify")
-}
 
 func normalizeExtensions(values []string) []string {
 	result := make([]string, 0, len(values))
@@ -562,7 +370,7 @@ func LimitManifest(profile Profile, paths []string, limit int) ([]string, int) {
 // both actions and include rules that can never win because an exclude rule
 // shadows them (exclude wins in the current semantics).
 func ProfileWarnings(profile Profile) []string {
-	var warnings []string
+	warnings := append([]string(nil), profile.parseWarnings...)
 	actions := map[string]map[string]bool{}
 	for _, rule := range profile.Scan.Rules {
 		if actions[rule.Pattern] == nil {
@@ -788,4 +596,13 @@ func uniqueSorted(values []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func sortedMapKeys[V any](values map[string]V) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

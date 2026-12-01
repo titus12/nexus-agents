@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"nexus-agents/internal/knowledgebase"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,7 +242,7 @@ func TestOpenWikiRepairsMissingBilingualDomainAliases(t *testing.T) {
 	if !strings.Contains(repairPrompt, "routing.aliases.zh") || !strings.Contains(repairPrompt, "domains/identity-admission/domain.md") {
 		t.Fatalf("repair prompt did not request bilingual aliases:\n%s", repairPrompt)
 	}
-	fm, _, ok := knowledgebase.ParseFrontmatter(string(bundle.Files["KnowledgeBase/project/domains/identity-admission/index.md"]))
+	fm, _, ok := ParseFrontmatter(string(bundle.Files["KnowledgeBase/project/domains/identity-admission/index.md"]))
 	if !ok || len(fm.Routing.Aliases.ZH) == 0 || len(fm.Routing.Aliases.EN) == 0 {
 		t.Fatalf("bilingual aliases were not repaired: %#v", fm.Routing.Aliases)
 	}
@@ -281,7 +280,7 @@ func TestOpenWikiAddsDeterministicDomainRoutingAliases(t *testing.T) {
 	}
 	domainPath := "KnowledgeBase/project/domains/event-system/index.md"
 	domain := string(files[domainPath])
-	fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+	fm, _, ok := ParseFrontmatter(domain)
 	if !ok {
 		t.Fatalf("normalized Domain is missing frontmatter:\n%s", domain)
 	}
@@ -290,20 +289,6 @@ func TestOpenWikiAddsDeterministicDomainRoutingAliases(t *testing.T) {
 	}
 	if !containsStringValue(fm.Routing.Aliases.EN, "event system") || !containsStringValue(fm.Routing.Aliases.EN, "EventCenter") {
 		t.Fatalf("unexpected en routing aliases: %#v\n%s", fm.Routing.Aliases.EN, domain)
-	}
-	for relative, data := range files {
-		writeFile(t, root, relative, string(data))
-	}
-	writeFile(t, root, "KnowledgeBase/index.md", "# KnowledgeBase\n\n[Project](project/index.md)\n")
-	writeFile(t, root, "KnowledgeBase/log.md", "# Log\n\nGenerated for validation.\n")
-	report, err := knowledgebase.Validate(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, issue := range report.Issues {
-		if issue.Code == "missing_domain_aliases" || issue.Code == "missing_bilingual_aliases" {
-			t.Fatalf("normalized Domain should satisfy routing alias validation: %#v\n%s", issue, domain)
-		}
 	}
 }
 
@@ -344,7 +329,7 @@ func TestOpenWikiFillsMissingBilingualAliasLanguageDeterministically(t *testing.
 				t.Fatal(err)
 			}
 			domain := string(files["KnowledgeBase/project/domains/event-system/index.md"])
-			fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+			fm, _, ok := ParseFrontmatter(domain)
 			if !ok || !hasChineseRoutingAlias(fm.Routing.Aliases) || !hasEnglishRoutingAlias(fm.Routing.Aliases) {
 				t.Fatalf("missing language was not filled deterministically: %#v\n%s", fm.Routing.Aliases, domain)
 			}
@@ -366,7 +351,7 @@ func TestOpenWikiFillsMissingBilingualAliasLanguageDeterministically(t *testing.
 			t.Fatal(err)
 		}
 		domain := string(files["KnowledgeBase/project/domains/sdk-architecture/index.md"])
-		fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+		fm, _, ok := ParseFrontmatter(domain)
 		if !ok || !hasChineseRoutingAlias(fm.Routing.Aliases) || !hasEnglishRoutingAlias(fm.Routing.Aliases) {
 			t.Fatalf("chinese description aliases were not derived: %#v\n%s", fm.Routing.Aliases, domain)
 		}
@@ -385,7 +370,7 @@ func TestOpenWikiPreservesExplicitDomainRoutingAliases(t *testing.T) {
 	if strings.Count(domain, "\nrouting:\n") != 1 {
 		t.Fatalf("explicit routing metadata was duplicated:\n%s", domain)
 	}
-	fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+	fm, _, ok := ParseFrontmatter(domain)
 	if !ok || len(fm.Routing.Aliases.ZH) != 1 || fm.Routing.Aliases.ZH[0] != "事件总线" ||
 		len(fm.Routing.Aliases.EN) != 1 || fm.Routing.Aliases.EN[0] != "EventCenter" {
 		t.Fatalf("explicit aliases were not preserved: %#v\n%s", fm.Routing.Aliases, domain)
@@ -401,7 +386,7 @@ func TestOpenWikiPreservesBlockListDomainRoutingAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	domain := string(files["KnowledgeBase/project/domains/account-authentication/index.md"])
-	fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+	fm, _, ok := ParseFrontmatter(domain)
 	if !ok || len(fm.Routing.Aliases.ZH) != 2 || len(fm.Routing.Aliases.EN) != 2 {
 		t.Fatalf("block-list aliases were not preserved: %#v\n%s", fm.Routing.Aliases, domain)
 	}
@@ -416,7 +401,7 @@ func TestOpenWikiReplacesEmptyDomainRoutingAliasesWithoutDroppingKeywords(t *tes
 		t.Fatal(err)
 	}
 	domain := string(files["KnowledgeBase/project/domains/event-system/index.md"])
-	fm, _, ok := knowledgebase.ParseFrontmatter(domain)
+	fm, _, ok := ParseFrontmatter(domain)
 	if !ok || len(fm.Routing.Aliases.ZH) == 0 || len(fm.Routing.Aliases.EN) == 0 {
 		t.Fatalf("empty aliases were not replaced: %#v\n%s", fm.Routing.Aliases, domain)
 	}
@@ -604,6 +589,33 @@ func TestWorkspacePrepareChunksLargeManifests(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(workspace.Root, "*.tar"))
 	if err != nil || len(leftovers) != 0 {
 		t.Fatalf("temporary archives not cleaned up: %#v (%v)", leftovers, err)
+	}
+}
+
+func TestWorkspacePrepareSkipsUntrackedManifestPaths(t *testing.T) {
+	root := initRepository(t)
+	writeFile(t, root, "src/app.go", "package src\n")
+	runGit(t, root, "add", ".")
+	runGit(t, root, "commit", "-m", "initial")
+	// Present on disk, but never committed: archiving it by pathspec would fail
+	// the whole batch.
+	writeFile(t, root, "src/untracked.go", "package src\n")
+
+	manager := WorkspaceManager{}
+	workspace, err := manager.Prepare(context.Background(), WorkspaceInput{
+		DataRoot: t.TempDir(), ProjectID: "demo", RunID: "run-2",
+		ProjectRoot: root, Revision: "HEAD",
+		Manifest: []string{"src/app.go", "src/untracked.go"},
+	})
+	if err != nil {
+		t.Fatalf("prepare with untracked manifest path: %v", err)
+	}
+	defer manager.Remove(workspace)
+	if _, err := os.Stat(filepath.Join(workspace.RepositoryRoot, "src", "app.go")); err != nil {
+		t.Fatalf("tracked manifest file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace.RepositoryRoot, "src", "untracked.go")); !os.IsNotExist(err) {
+		t.Fatalf("untracked file should not be archived: %v", err)
 	}
 }
 

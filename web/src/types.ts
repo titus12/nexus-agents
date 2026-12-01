@@ -224,6 +224,19 @@ export type KnowledgeRetrievalResult = {
   routingDocuments: string[];
   loadedKnowledgeMarkdown: string;
   tokenBudget: KnowledgeTokenBudget;
+  diagnostics?: {
+    searched: Array<{
+      projectId: string;
+      reason: string;
+      rawIndex: { state: string; refreshedAt?: string; reason?: string; truncated?: boolean };
+      knowledgeBase: { engine: string; degraded: boolean; reason?: string };
+      hits: { raw: number; knowledge: number };
+    }>;
+    notSearched: Array<{ projectId: string; reason: string }>;
+    degraded: boolean;
+    zeroHit: boolean;
+    complete: boolean;
+  };
   reason: string;
 };
 
@@ -905,4 +918,70 @@ export type KnowledgeGraphShadowSummary = {
 export type KnowledgeGraphShadowSearchResponse = {
   retrieval: KnowledgeRetrievalResult;
   shadow: KnowledgeGraphShadowRun;
+};
+
+export type KnowledgeHistoryEntry = {
+  at: string;
+  commit?: string;
+  ok: boolean;
+  summary?: string;
+  reason?: string;
+};
+
+export type KnowledgeStatus = {
+  migrated: boolean;
+  graph: {
+    installed: boolean;
+    version?: string;
+    refreshedAt?: string;
+    reason?: string;
+    mcp: { ok: boolean; reason?: string };
+  };
+  codegraph: { installed: boolean; initialized: boolean };
+  sourceIndex: { state: string; files: number; truncated: boolean; refreshedAt?: string; reason?: string };
+  map: {
+    domains: number;
+    entries: number;
+    stale: number;
+    generatorConfigured: boolean;
+    job: { state: string; phase?: string; message?: string; done?: number; total?: number; startedAt?: string };
+    maintenance: { lastHead?: string; lastError?: string };
+  };
+  history: Record<string, KnowledgeHistoryEntry[]>;
+};
+
+export type MigratePreflightItem = {
+  id: string;
+  name: string;
+  ok: boolean;
+  blocking: boolean;
+  detail: string;
+  hint: string;
+};
+
+export type MigratePreflight = {
+  ok: boolean;
+  items: MigratePreflightItem[];
+};
+
+export type MigrateStep = {
+  id: string;
+  name: string;
+  status: string;
+  detail?: string;
+};
+
+export type MigrateResult = {
+  steps: MigrateStep[];
+  mapJob?: { jobId: string };
+};
+
+export type MapReplacePreviewFile = {
+  path: string;
+  managedBy: string;
+};
+
+export type MapReplacePreview = {
+  total: number;
+  files: MapReplacePreviewFile[];
 };

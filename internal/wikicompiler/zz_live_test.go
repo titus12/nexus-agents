@@ -39,7 +39,7 @@ func TestZZLiveDomainOne(t *testing.T) {
 		ProjectID: "entrix-live", RunID: "live1", ProjectRoot: `D:\workspace\src\entrix-sdk\UnityProject`, Revision: "HEAD",
 		DataRoot: filepath.Join(os.TempDir(), "nexus-live"), KnowledgeRoot: "KnowledgeBase/project", Language: "zh-CN",
 		RequiredTopics: []string{"data-ownership", "integration-boundaries", "service-responsibility", "verification-paths"},
-		ScanManifest: manifest, Timeout: 40 * time.Minute,
+		ScanManifest:   manifest, Timeout: 40 * time.Minute,
 	}
 	o := NewOpenWiki()
 	ws, err := o.Workspaces.Prepare(context.Background(), WorkspaceInput{DataRoot: input.DataRoot, ProjectID: input.ProjectID, RunID: input.RunID, ProjectRoot: input.ProjectRoot, Revision: "HEAD", Manifest: manifest})

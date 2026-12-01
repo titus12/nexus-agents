@@ -247,3 +247,8 @@ func readPrefix(file string, limit int) ([]byte, error) {
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, int64(limit)))
 }
+
+type Project struct {
+	ID   string
+	Root string
+}

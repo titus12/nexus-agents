@@ -1,4 +1,0 @@
-﻿name: kb-maintenance
-summary: Validate and maintain OKF-compatible project knowledge bases.
-model: gpt-6-luna
-reasoning_effort: medium

@@ -15,7 +15,7 @@ import (
 
 	"nexus-agents/internal/catalog"
 	"nexus-agents/internal/infraagent"
-	"nexus-agents/internal/knowledgebase"
+	"nexus-agents/internal/retrieval"
 )
 
 const (
@@ -43,7 +43,7 @@ func newInfrastructureAgentManager(infrastructure *catalog.InfrastructureService
 	toolRoot := infrastructure.ToolRoot()
 	return infraagent.NewManager(infraagent.ManagerOptions{
 		LLM: func() (infraagent.LLMSettings, error) {
-			model, baseURL, keyEnv := knowledgebase.SharedLLMSettings()
+			model, baseURL, keyEnv := retrieval.SharedLLMSettings()
 			key := strings.TrimSpace(os.Getenv(keyEnv))
 			if key == "" {
 				return infraagent.LLMSettings{}, fmt.Errorf("未配置 LLM API 密钥：请设置环境变量 %s", keyEnv)

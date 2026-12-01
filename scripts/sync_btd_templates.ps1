@@ -169,7 +169,7 @@ function Add-TreeJobs {
 }
 
 # templates/ is a project-root overlay. Sync the Go profile: shared and Go rules,
-# the review-feedback skill, and the KnowledgeBase skills. AGENTS.md is project-owned.
+# the review-feedback skill, and the Nexus knowledge retrieval skill. AGENTS.md is project-owned.
 $rulesSource = Join-Path $templateRoot ".claude\rules"
 $rulesTarget = Join-Path $ProjectRoot ".claude\rules"
 foreach ($filter in @("01-communication.md", "test-driven-change.md", "knowledge-retrieval.md", "go-*.md")) {
@@ -179,7 +179,7 @@ Add-TreeJobs -SourceDir (Join-Path $templateRoot ".claude\skills\review-feedback
 $agentSkillsRoot = Join-Path $templateRoot ".agents\skills"
 if (Test-Path -LiteralPath $agentSkillsRoot -PathType Container) {
   Get-ChildItem -LiteralPath $agentSkillsRoot -Directory |
-    Where-Object { $_.Name -like "kb-*" -or $_.Name -like "nexus-*" } |
+    Where-Object { $_.Name -like "nexus-*" } |
     Sort-Object Name |
     ForEach-Object {
       Add-TreeJobs -SourceDir $_.FullName -DestinationDir (Join-Path $ProjectRoot ".agents\skills\$($_.Name)")

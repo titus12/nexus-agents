@@ -56,8 +56,8 @@ def main() -> None:
     for agents_dir in (TEMPLATES / ".claude" / "agents", TEMPLATES / ".codex" / "agents", TEMPLATES / ".opencode" / "agents"):
         expect(not agents_dir.exists() or not any(agents_dir.iterdir()), f"{agents_dir.relative_to(ROOT)} must stay empty: role agents are not shipped")
     expect((TEMPLATES / ".agents" / "skills").is_dir(), "templates/.agents/skills must exist")
-    expect((TEMPLATES / "KnowledgeBase" / "framework").is_dir(), "templates/KnowledgeBase/framework must exist")
-    for skill in ("nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance"):
+    expect(not (TEMPLATES / "KnowledgeBase" / "framework").exists(), "templates/KnowledgeBase/framework must be retired")
+    for skill in ("nexus-knowledge-retrieval",):
         expect(
             (TEMPLATES / ".agents" / "skills" / skill / "SKILL.md").is_file(),
             f"KnowledgeBase skill {skill} must be preserved",
@@ -101,14 +101,12 @@ def main() -> None:
             "root: KnowledgeBase/project",
             "updateMode: proposal",
             "source: git-tracked",
-            'version: "0.2.0"',
-            "committedChangesOnly: true",
-            "requireApproval: true",
+            "enabled: true",
         ],
     )
-    require_tokens(
-        "templates/KnowledgeBase/framework/source-of-truth.md",
-        ["OpenWiki", "KnowledgeBase/Setting.yaml", "Pending knowledge changes", "Feishu"],
+    expect(
+        not list((TEMPLATES / "KnowledgeBase").glob("*.md")),
+        "templates/KnowledgeBase must not ship legacy narrative documents",
     )
 
     for filename in RULE_FILES:
@@ -119,16 +117,6 @@ def main() -> None:
         require_tokens(f"templates/.claude/skills/{skill_id}/SKILL.md", ["# "])
 
     for skill_dir, required_files in {
-        "kb-maintenance": ["SKILL.md", "agents/openai.yaml"],
-        "kb-system-curator": [
-            "SKILL.md",
-            "agents/openai.yaml",
-            "references/decomposition-rules.md",
-            "references/entry-plan-template.md",
-            "references/exploration-and-validation.md",
-            "references/kb-gates.md",
-            "references/okf-checklist.md",
-        ],
         "nexus-knowledge-retrieval": ["SKILL.md", "agents/openai.yaml", "find-knowledge.mjs"],
     }.items():
         for filename in required_files:

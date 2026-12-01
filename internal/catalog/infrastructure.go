@@ -19,8 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"nexus-agents/internal/knowledgegraph/gbrain"
 )
 
 type InfrastructureItem struct {
@@ -41,7 +39,7 @@ type InfrastructureItem struct {
 	// (for example the graphifyy package installs a graphify command).
 	Executable    string `json:"executable,omitempty"`
 	LastCheckedAt string `json:"lastCheckedAt,omitempty"`
-	Output         string   `json:"output,omitempty"`
+	Output        string `json:"output,omitempty"`
 }
 
 type CodeGraphSetup struct {
@@ -271,17 +269,6 @@ func (s *InfrastructureService) Install(id string) (InfrastructureItem, bool, er
 		return item, true, nil
 	}
 
-	if id == "gbrain" {
-		if output, err := s.runner.Run("bun", "--version"); err != nil {
-			item.Status = "not_installed"
-			item.Output = strings.TrimSpace(output + "\nBun is required before GBrain can be installed.\n" + err.Error())
-			return item, true, nil
-		}
-		if err := os.MkdirAll(s.gbrainBinDir(), 0o755); err != nil {
-			return InfrastructureItem{}, true, fmt.Errorf("create GBrain managed tool directory: %w", err)
-		}
-	}
-
 	output, err := s.runInstallCommand(id, command)
 	if err != nil {
 		item.Status = "unhealthy"
@@ -330,16 +317,7 @@ func (s *InfrastructureService) Update(id string) (InfrastructureItem, bool, err
 	if !ok {
 		return InfrastructureItem{}, false, nil
 	}
-	if id == "gbrain" {
-		if output, err := s.runner.Run("bun", "--version"); err != nil {
-			item.Status = "not_installed"
-			item.Output = strings.TrimSpace(output + "\nBun is required before GBrain can be updated.\n" + err.Error())
-			return item, true, nil
-		}
-		if err := os.MkdirAll(s.gbrainBinDir(), 0o755); err != nil {
-			return InfrastructureItem{}, true, fmt.Errorf("create GBrain managed tool directory: %w", err)
-		}
-	}
+
 	output, err := s.runInstallCommand(id, command)
 	if err != nil {
 		item = s.withLocalStatus(item)
@@ -354,14 +332,7 @@ func (s *InfrastructureService) Update(id string) (InfrastructureItem, bool, err
 
 func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) InfrastructureItem {
 	item.LastCheckedAt = nowStamp()
-	if item.ID == "gbrain" {
-		bunOutput, err := s.runner.Run("bun", "--version")
-		if err != nil {
-			item.Status = "not_installed"
-			item.Output = strings.TrimSpace(bunOutput + "\nBun runtime is required by GBrain.")
-			return item
-		}
-	}
+
 	versionArgs := []string{"--version"}
 	if item.ID == "openwiki" {
 		versionArgs = []string{"--help"}
@@ -370,9 +341,7 @@ func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) Infrast
 	if item.Executable != "" {
 		executable = item.Executable
 	}
-	if item.ID == "gbrain" {
-		executable = s.gbrainExecutable()
-	}
+
 	output, err := s.runner.Run(executable, versionArgs...)
 	usedHelp := false
 	if err != nil && item.Source == "custom" {
@@ -389,13 +358,7 @@ func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) Infrast
 		item.Output = strings.TrimSpace(output + "\n" + err.Error())
 		return item
 	}
-	if item.ID == "gbrain" {
-		if path, err := exec.LookPath(executable); err == nil {
-			item.ExecutablePath = path
-		} else if filepath.IsAbs(executable) {
-			item.ExecutablePath = executable
-		}
-	} else if path, err := exec.LookPath(executable); err == nil {
+	if path, err := exec.LookPath(executable); err == nil {
 		item.ExecutablePath = path
 	} else if filepath.IsAbs(executable) {
 		// The command ran, so an absolute reference is already the executable's location.
@@ -409,11 +372,7 @@ func (s *InfrastructureService) withLocalStatus(item InfrastructureItem) Infrast
 		item.Output = strings.TrimSpace(output + "\nNexus requires the tested OpenWiki version 0.3.3.")
 		return item
 	}
-	if item.ID == "gbrain" && item.Version != testedGBrainVersion {
-		item.Status = "unhealthy"
-		item.Output = strings.TrimSpace(output + "\nNexus requires the tested GBrain version " + testedGBrainVersion + ".")
-		return item
-	}
+
 	item.Status = "ready"
 	item.Output = strings.TrimSpace(output)
 	return item
@@ -460,19 +419,6 @@ func infrastructureDefinitions() []InfrastructureItem {
 			Source:         "built_in",
 			Installable:    true,
 		},
-		{
-			ID:             "gbrain",
-			Name:           "GBrain",
-			Kind:           "knowledge_graph",
-			Status:         "unknown",
-			Summary:        "Local knowledge retrieval and typed graph engine backed by embedded PGLite.",
-			Description:    "Nexus manages a pinned GBrain package and one long-lived stdio MCP process. Approved KnowledgeBase Markdown remains canonical; GBrain data is a rebuildable derived index.",
-			GitHubURL:      "https://github.com/garrytan/gbrain",
-			InstallCommand: "bun install --global github:garrytan/gbrain#" + testedGBrainCommit,
-			CommonCommands: []string{"gbrain --version", "gbrain init --pglite", "gbrain serve", "gbrain doctor"},
-			Source:         "built_in",
-			Installable:    true,
-		},
 	}
 }
 
@@ -510,7 +456,6 @@ func infrastructureInstallCommand(id string) ([]string, bool) {
 		"rtk":       {"npm", "install", "-g", "rtk"},
 		"codegraph": {"npm", "install", "-g", "@colbymchenry/codegraph"},
 		"openwiki":  {"npm", "install", "--global", "openwiki@0.3.3"},
-		"gbrain":    {"bun", "install", "--global", "github:garrytan/gbrain#" + testedGBrainCommit},
 		"repomix":   {"npm", "install", "-g", "repomix"},
 	}
 	command, ok := commands[id]
@@ -521,7 +466,6 @@ func infrastructureUpdateCommand(id string) ([]string, bool) {
 	commands := map[string][]string{
 		"codegraph": {"codegraph", "upgrade"},
 		"openwiki":  {"npm", "install", "--global", "openwiki@0.3.3"},
-		"gbrain":    {"bun", "install", "--global", "github:garrytan/gbrain#" + testedGBrainCommit},
 		"repomix":   {"npm", "update", "-g", "repomix"},
 	}
 	command, ok := commands[id]
@@ -558,11 +502,6 @@ func (execCommandRunner) RunWithEnvironment(environment map[string]string, name 
 	output, err := command.CombinedOutput()
 	return string(output), err
 }
-
-const (
-	testedGBrainVersion = gbrain.TestedVersion
-	testedGBrainCommit  = gbrain.TestedCommit
-)
 
 func mergeEnvironment(base []string, overrides map[string]string) []string {
 	overrideKeys := make(map[string]bool, len(overrides))
@@ -602,35 +541,7 @@ func defaultManagedToolRoot() string {
 	return filepath.Join(home, ".nexus", "tools")
 }
 
-func (s *InfrastructureService) gbrainInstallRoot() string {
-	return filepath.Join(s.toolRoot, "gbrain", testedGBrainCommit)
-}
-
-func (s *InfrastructureService) gbrainBinDir() string {
-	return filepath.Join(s.gbrainInstallRoot(), "bin")
-}
-
-func (s *InfrastructureService) gbrainExecutable() string {
-	for _, name := range []string{"gbrain.exe", "gbrain", "gbrain.cmd", "gbrain.ps1"} {
-		candidate := filepath.Join(s.gbrainBinDir(), name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
-	}
-	return "gbrain"
-}
-
 func (s *InfrastructureService) runInstallCommand(id string, command []string) (string, error) {
-	if id != "gbrain" {
-		return s.runner.Run(command[0], command[1:]...)
-	}
-	environment := map[string]string{
-		"BUN_INSTALL_GLOBAL_DIR": s.gbrainInstallRoot(),
-		"BUN_INSTALL_BIN":        s.gbrainBinDir(),
-	}
-	if runner, ok := s.runner.(InfrastructureEnvironmentCommandRunner); ok {
-		return runner.RunWithEnvironment(environment, command[0], command[1:]...)
-	}
 	return s.runner.Run(command[0], command[1:]...)
 }
 

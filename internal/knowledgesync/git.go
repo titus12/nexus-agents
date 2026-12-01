@@ -179,3 +179,34 @@ func parseNameStatusZ(data []byte) ([]GitChange, error) {
 func gitContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 15*time.Second)
 }
+
+// DiffRecentRenames lists renames reachable from head, newest first. The
+// lightweight map uses it for old entries that have no recorded base revision.
+func DiffRecentRenames(ctx context.Context, runner GitRunner, projectRoot, head string, limit int) ([]GitChange, error) {
+	if runner == nil {
+		runner = ExecGitRunner{}
+	}
+	if strings.TrimSpace(head) == "" {
+		head = "HEAD"
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	data, err := runner.Run(ctx, projectRoot, "log", "--diff-filter=R", "-M", "--name-status", "--format=", "-n", strconv.Itoa(limit), head)
+	if err != nil {
+		return nil, err
+	}
+	var changes []GitChange
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) < 3 || !strings.HasPrefix(fields[0], "R") {
+			continue
+		}
+		changes = append(changes, GitChange{
+			Status:  fields[0],
+			OldPath: normalizeRelativePath(fields[1]),
+			Path:    normalizeRelativePath(fields[2]),
+		})
+	}
+	return changes, nil
+}

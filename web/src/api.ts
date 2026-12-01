@@ -26,6 +26,10 @@ import type {
   KnowledgeSyncResult,
   KnowledgeSyncRun,
   KnowledgeSyncState,
+  KnowledgeStatus,
+  MigratePreflight,
+  MigrateResult,
+  MapReplacePreview,
   LocalDirectoryPickerResponse,
   LocalDirectoriesResponse,
   ModelRoute,
@@ -131,13 +135,35 @@ export function previewProjectKnowledgeRoute(projectId: string, task: string): P
 export function retrieveProjectKnowledge(
   projectId: string,
   query: string,
-  mode = "routing",
+  mode = "context",
   maxTokens = 6000,
-  engine = "",
 ): Promise<KnowledgeRetrievalResult> {
   const params = new URLSearchParams({ q: query, mode, maxTokens: String(maxTokens) });
-  if (engine) params.set("engine", engine);
   return fetchJSON<KnowledgeRetrievalResult>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/retrieve?${params.toString()}`);
+}
+
+export function getKnowledgeStatus(projectId: string): Promise<KnowledgeStatus> {
+  return fetchJSON<KnowledgeStatus>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/status`);
+}
+
+export function getMigratePreflight(projectId: string): Promise<MigratePreflight> {
+  return fetchJSON<MigratePreflight>(`/api/projects/${encodeURIComponent(projectId)}/migrate/preflight`);
+}
+
+export function migrateProject(projectId: string): Promise<MigrateResult> {
+  return fetchJSON<MigrateResult>(`/api/projects/${encodeURIComponent(projectId)}/migrate`, {
+    method: "POST",
+  });
+}
+
+export function getMapReplacePreview(projectId: string): Promise<MapReplacePreview> {
+  return fetchJSON<MapReplacePreview>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/map/replace-preview`);
+}
+
+export function regenerateMap(projectId: string): Promise<{ jobId: string }> {
+  return fetchJSON<{ jobId: string }>(`/api/projects/${encodeURIComponent(projectId)}/knowledge/map/regenerate`, {
+    method: "POST",
+  });
 }
 
 export function fetchProjectKnowledgeTree(projectId: string): Promise<KnowledgeRenderTree> {

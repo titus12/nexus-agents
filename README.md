@@ -7,12 +7,12 @@ Nexus Agents 是一个 AI 开发配置管理台。设计原型在 `design/` 目�
 - **Vue 3 + Vite + TypeScript 前端**：管理控制台，遵循 `design/demo.html` 设计稿
 
 ## 当前功能范围
-- `templates/` 目录下基于文件的 Rules、Skills 与 KnowledgeBase 框架模板（不内置角色 agent）
+- `templates/` 目录下基于文件的 Rules、Skills 模板（不内置角色 agent）
 - `skills/` 目录下的全局 Skills，可安装到 `~/.claude/skills` 与 `~/.codex/skills`
 - 内存模型 API 目录，在 loader/sync 引擎建设期间对外暴露当前模板库
 - 项目配置集：含来源追溯、本地版本、基础哈希、手动同步、解绑操作
 - Codex/Claude 模型路由表与路由解析
-- 项目 KnowledgeBase 检索、维护与同步
+- 项目检索状态、一键迁移、轻量地图维护与重新生成
 - **Codex 路由器（混合模式）**：Codex Desktop 本地代理——GPT 订阅模型走 ChatGPT Codex 后端，DeepSeek 模型走 API 并做 Chat Completions 协议转换
 
 ## 模板目录结构
@@ -21,12 +21,13 @@ Nexus Agents 是一个 AI 开发配置管理台。设计原型在 `design/` 目�
 ```text
 templates/
   AGENTS.md                 # 项目 AI 入口
-  opencode.json             # Opencode 规则挂载与 CodeGraph MCP
+  opencode.json             # Opencode 规则挂载与两个结构 MCP 工具
+  .mcp.json                 # Claude Code 项目级 MCP 配置
   .claude/
-    rules/                  # 共享规则与按语言区分的规则
+    rules/                  # 共享规则、按语言区分的规则与结构工具使用规则
     skills/                 # review-feedback
-  .agents/skills/           # kb-maintenance、kb-system-curator、nexus-knowledge-retrieval
-  KnowledgeBase/framework/  # 可移植的知识库框架
+  .agents/skills/           # nexus-knowledge-retrieval
+  KnowledgeBase/            # 只保留受保护的 Setting.yaml 与 project/
 ```
 
 语言相关规则使用 `go-`、`dotnet-`、`unity-` 文件名前缀，例如 `templates/.claude/rules/go-coding.md`，初始化时按项目类型选取。模板库不提供角色 agent，`.claude/agents/`、`.codex/agents/` 保持为空，需要时由项目自己定义。
@@ -233,48 +234,16 @@ GET  /proxy/codex/health
 GET  /proxy/codex/model-catalog.json
 GET  /proxy/codex/v1/models
 ```
-## Knowledge Sync（OpenWiki）
+## 检索与轻量地图
 
-新版检索通过 `/api/projects/{id}/knowledge/directory?q=...` 返回排序后的源码、文档和测试入口。项目页面的 Routing 和项目模板中的 `nexus-knowledge-retrieval` skill 使用这个接口。旧项目可以用「检查并补全」生成新版目录 Proposal，应用后生效。目录检索只读结构化 `navigation` 条目，并可直接按标题查找 `Docs/requirement` 和 `Docs/implementation` 下的文档。
+检索只依赖三样东西：原文索引、graphify 结构图和后台随 git 提交维护的轻量地图。旧的知识同步、提案审核、OpenWiki 生成与 gbrain 中间层已移除。
 
-跨项目关系由已验证的任务发现逐步维护，保存在一个参与项目的 `KnowledgeBase/global/relations.json`。检索从任一端都能找到相关条目。服务按关系去重并限制每个发起方功能最多 3 条、工作区最多 100 条。维护命令和字段见 [检索 skill](templates/.agents/skills/nexus-knowledge-retrieval/SKILL.md)。
-
-项目知识同步使用以下职责边界：
-
-- `CodeGraph`：当前代码事实、调用关系和影响分析接口；
-- `OpenWiki 0.3.3`：在 Nexus 创建的隔离 Git 快照中生成 Markdown；
-- `Nexus`：扫描策略、规范化、校验、Proposal 审核、应用和检索；
-- `KnowledgeBase/Setting.yaml`：项目团队提交到 Git 的扫描与维护策略；
-- `KnowledgeBase/project/**`：审核通过后提交到项目 Git 的稳定知识。
-
-安装固定版本的 OpenWiki：
-
-```powershell
-npm install --global openwiki@0.3.3
-openwiki --help
-```
-
-可选的 AI 扫描策略服务使用 OpenAI-compatible Chat Completions JSON 接口：
-
-```powershell
-$env:NEXUS_KNOWLEDGE_DISCOVERY_URL="https://example.internal/v1/chat/completions"
-$env:NEXUS_KNOWLEDGE_DISCOVERY_MODEL="your-model"
-$env:NEXUS_KNOWLEDGE_DISCOVERY_API_KEY="..."
-```
-
-未配置时，Nexus 使用确定性的 Git 清单策略，不阻塞初始化。
-
-可选的飞书转 Markdown 服务通过运行时环境配置，不会写入项目配置：
-
-```powershell
-$env:NEXUS_EXTERNAL_MARKDOWN_URL="https://example.internal/convert-to-markdown"
-$env:NEXUS_EXTERNAL_MARKDOWN_TOKEN="..."
-```
-
-转换服务接收 `{"url":"https://..."}`，返回包含 `title`、`markdown`、可选
-`revision`/`updatedAt` 的 JSON。飞书快照只用于本次初始化或补全，代码和
-CodeGraph 事实始终优先。
-
+- **原文索引**：按 Git 跟踪的源码与 Markdown 建立本地索引，`GET /api/projects/{id}/knowledge/retrieve?q=...` 返回原文命中、地图命中与诊断。
+- **结构工具**：项目同时配置 `graphify` 与 `CodeGraph`。调用方、影响面、接口实现先用 graphify；返回空或找不到唯一节点时才用 CodeGraph 核实。使用规则写入 `.claude/rules/structure-query-routing.md`。
+- **轻量地图**：只存“问题 → 文件 + 符号 + 用途”，位于 `KnowledgeBase/project/domains/<domain-id>/index.md`。后台任务在每次提交后校验、修复并把变化的条目标为过期；重写通过确定性闸门，引用不存在的路径或符号不会写入。
+- **迁移与状态**：老项目在前端知识库页检查依赖并一键迁移；`knowledge/status` 汇总图谱、原文索引、地图和最近自动任务；`knowledge/map/regenerate` 重新生成地图，成功后才整体取代旧文档。
+- **模型配置**：地图生成复用共享的 OpenAI 兼容端点环境变量（`NEXUS_KB_QUERY_REWRITE_*` 与对应 API Key）。未配置时检索与迁移照常，只是地图不生成。
+- **跨项目关系**：任务收尾时确认的跨项目入口保存在参与项目的 `KnowledgeBase/global/relations.json`，由 `global-relations` 接口维护；`directory` 接口已随旧体系移除。
 ## Multica 状态
 
-中书省/门下省的自动 agent 派发、提示词包同步和需求工作流入口已退役。已有任务保留只读检查能力；当前状态见 [Multica 归档说明](docs/multi/README.md)。KnowledgeBase 检索、维护和同步能力继续保留。
+中书省/门下省的自动 agent 派发、提示词包同步和需求工作流入口已退役。已有任务保留只读检查能力；当前状态见 [Multica 归档说明](docs/multi/README.md)。原文索引、结构工具和轻量地图检索能力继续保留。

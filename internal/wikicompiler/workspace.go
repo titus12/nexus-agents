@@ -80,9 +80,20 @@ func (m *WorkspaceManager) Prepare(ctx context.Context, input WorkspaceInput) (W
 	if revision == "" {
 		revision = "HEAD"
 	}
+	manifest := input.Manifest
+	if len(manifest) > 0 {
+		// The manifest comes from a walk of the working tree, so it can list
+		// files that the revision does not contain (untracked files, deleted
+		// files still present on disk). `git archive <rev> -- <path>` aborts
+		// the whole batch for a single missing path, so keep only paths that
+		// exist in the revision.
+		if filtered, filterErr := filterManifestPaths(ctx, input.ProjectRoot, revision, manifest); filterErr == nil {
+			manifest = filtered
+		}
+	}
 	batches := [][]string{nil}
-	if len(input.Manifest) > 0 {
-		batches = chunkPathArgs(input.Manifest, manifestArgBudget)
+	if len(manifest) > 0 {
+		batches = chunkPathArgs(manifest, manifestArgBudget)
 	}
 	for index, batch := range batches {
 		archivePath := filepath.Join(root, fmt.Sprintf("repository-%03d.tar", index))
@@ -101,6 +112,28 @@ func (m *WorkspaceManager) Prepare(ctx context.Context, input WorkspaceInput) (W
 		_ = os.Remove(archivePath)
 	}
 	return Workspace{Root: root, RepositoryRoot: repositoryRoot}, nil
+}
+
+// filterManifestPaths keeps only paths that exist in the given revision.
+func filterManifestPaths(ctx context.Context, projectRoot, revision string, manifest []string) ([]string, error) {
+	command := exec.CommandContext(ctx, "git", "-C", projectRoot, "ls-tree", "-r", "-z", "--name-only", revision)
+	output, err := command.Output()
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(manifest))
+	for _, relative := range strings.Split(string(output), "\x00") {
+		if relative != "" {
+			present[relative] = true
+		}
+	}
+	filtered := make([]string, 0, len(manifest))
+	for _, relative := range manifest {
+		if present[relative] {
+			filtered = append(filtered, relative)
+		}
+	}
+	return filtered, nil
 }
 
 func (m *WorkspaceManager) Remove(workspace Workspace) error {

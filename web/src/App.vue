@@ -29,6 +29,12 @@ import {
   fetchProjectConfig,
   fetchProjectKnowledgeExport,
   fetchProjectKnowledgeExportDocument,
+  getKnowledgeStatus,
+  getMigratePreflight,
+  migrateProject,
+  getMapReplacePreview,
+  regenerateMap,
+  retrieveProjectKnowledge,
   findKnowledgeDirectory,
   previewTemplateInitialization,
   refreshProjectKnowledgeExport,
@@ -57,6 +63,7 @@ import {
   updateInfrastructure,
 } from "./api";
 import { projectDeleteImpactMessage, upsertProject } from "./project-state";
+import { knowledgeJobPercent } from "./knowledge-progress";
 import type {
   BootstrapData,
   InfrastructureItem,
@@ -68,6 +75,7 @@ import type {
   KnowledgeIssue,
   KnowledgeMaintenanceReport,
   KnowledgeRenderedDocument,
+  KnowledgeRetrievalResult,
   KnowledgeRenderNode,
   KnowledgeRenderTree,
   KnowledgeValidationReport,
@@ -76,6 +84,11 @@ import type {
   KnowledgeSyncProfile,
   KnowledgeSyncRun,
   KnowledgeSyncState,
+  KnowledgeStatus,
+  KnowledgeHistoryEntry,
+  MigratePreflight,
+  MapReplacePreview,
+  MapReplacePreviewFile,
   LocalDirectoryEntry,
   LocalDirectoriesResponse,
   ModelRoute,
@@ -263,6 +276,309 @@ const currentKnowledgeOperation = computed(() => {
   return projectId ? knowledgeOperationsByProject.value[projectId] ?? null : null;
 });
 const knowledgeError = ref("");
+const knowledgeStatus = ref<KnowledgeStatus | null>(null);
+const knowledgeStatusError = ref("");
+const knowledgeMigratePreflight = ref<MigratePreflight | null>(null);
+const knowledgeMigrateBusy = ref(false);
+const knowledgeMigrateMessage = ref("");
+const knowledgeReplacePreview = ref<MapReplacePreview | null>(null);
+const knowledgeRegenerateBusy = ref(false);
+const knowledgeRegenerateSubmitting = ref(false);
+const knowledgeRegenerateMessage = ref("");
+const knowledgeQuery = ref("");
+const knowledgeQueryResult = ref<KnowledgeRetrievalResult | null>(null);
+const knowledgeQueryError = ref("");
+const knowledgeQueryBusy = ref(false);
+const knowledgeHistoryKinds = ["graph", "map", "regenerate", "migrate"] as const;
+let knowledgeStatusTimer: ReturnType<typeof setTimeout> | null = null;
+let knowledgeClockTimer: ReturnType<typeof setInterval> | null = null;
+const knowledgeClock = ref(Date.now());
+const knowledgeStatusLoading = ref(false);
+
+function stopKnowledgeStatusPolling() {
+  if (knowledgeStatusTimer !== null) {
+    clearTimeout(knowledgeStatusTimer);
+    knowledgeStatusTimer = null;
+  }
+  if (knowledgeClockTimer !== null) {
+    clearInterval(knowledgeClockTimer);
+    knowledgeClockTimer = null;
+  }
+}
+
+async function loadKnowledgeStatus(projectId = currentProject.value?.id ?? "", options: { silent?: boolean } = {}) {
+  if (!projectId || (!options.silent && knowledgeStatusLoading.value)) return;
+  // Background polling stays silent so the refresh button does not blink every
+  // couple of seconds while a map task runs.
+  if (!options.silent) knowledgeStatusLoading.value = true;
+  try {
+    const status = await getKnowledgeStatus(projectId);
+    if (currentProject.value?.id !== projectId || activePage.value !== "project-knowledge") return;
+    knowledgeStatus.value = status;
+    knowledgeStatusError.value = "";
+    scheduleKnowledgeStatusPolling(projectId, status);
+  } catch (err) {
+    knowledgeStatusError.value = errorMessage(err);
+  } finally {
+    if (!options.silent) knowledgeStatusLoading.value = false;
+  }
+}
+
+function scheduleKnowledgeStatusPolling(projectId: string, status: KnowledgeStatus) {
+  stopKnowledgeStatusPolling();
+  if (status.map.job.state !== "running") return;
+  knowledgeClock.value = Date.now();
+  knowledgeClockTimer = setInterval(() => {
+    knowledgeClock.value = Date.now();
+  }, 1000);
+  knowledgeStatusTimer = setTimeout(() => {
+    void loadKnowledgeStatus(projectId, { silent: true });
+  }, 2000);
+}
+
+// The regenerate request is accepted slightly before the job shows up as
+// running, so poll once more even if the immediate status read still looks idle.
+function pollKnowledgeStatusSoon(projectId: string, delay = 1500) {
+  if (knowledgeStatusTimer !== null) {
+    clearTimeout(knowledgeStatusTimer);
+  }
+  if (knowledgeClockTimer === null) {
+    knowledgeClock.value = Date.now();
+    knowledgeClockTimer = setInterval(() => {
+      knowledgeClock.value = Date.now();
+    }, 1000);
+  }
+  knowledgeStatusTimer = setTimeout(() => {
+    void loadKnowledgeStatus(projectId, { silent: true });
+  }, delay);
+}
+
+function formatKnowledgeElapsed(startedAt: string | undefined): string {
+  if (!startedAt) return "-";
+  const started = Date.parse(startedAt);
+  if (Number.isNaN(started)) return "-";
+  const seconds = Math.max(0, Math.floor((knowledgeClock.value - started) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return minutes > 0 ? `${minutes} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+}
+
+const knowledgePhaseSteps = [
+  { id: "scan", label: "扫描" },
+  { id: "generate", label: "生成" },
+  { id: "convert", label: "转换" },
+  { id: "write", label: "写入" },
+] as const;
+
+const knowledgeQueryExamples = ["LoadUid", "RtmClient", "WebGL"];
+
+const knowledgePreviewExpanded = ref(false);
+const knowledgeHistoryExpanded = ref<Record<string, boolean>>({});
+
+const knowledgeJob = computed(() => knowledgeStatus.value?.map.job ?? null);
+
+const knowledgeReplaceSummary = computed(() => {
+  const files = knowledgeReplacePreview.value?.files ?? [];
+  const handwritten = files.filter((file) => isHandwrittenKnowledgeMapFile(file)).length;
+  return { total: files.length, handwritten, managed: files.length - handwritten };
+});
+
+const knowledgePreviewFiles = computed(() => {
+  const files = knowledgeReplacePreview.value?.files ?? [];
+  return knowledgePreviewExpanded.value ? files : files.slice(0, 8);
+});
+
+function knowledgePhaseIndex(phase: string | undefined): number {
+  switch (phase) {
+    case "plan":
+    case "generate":
+      return 1;
+    case "convert":
+      return 2;
+    case "write":
+      return 3;
+    case "done":
+      return knowledgePhaseSteps.length;
+    default:
+      return 0;
+  }
+}
+
+function knowledgePhaseLabel(phase: string | undefined): string {
+  switch (phase) {
+    case "plan":
+      return "规划领域";
+    case "generate":
+      return "生成导航";
+    case "convert":
+      return "转换地图";
+    case "write":
+      return "写入文档";
+    case "done":
+      return "完成";
+    default:
+      return "扫描文件";
+  }
+}
+
+// knowledgeJobPercent blends the phase into a single 0-100 number so the bar
+// moves forward instead of restarting when OpenWiki finishes one phase.
+const knowledgeJobProgress = computed(() => knowledgeJobPercent(knowledgeJob.value));
+
+const knowledgeJobPercentValue = computed(() => {
+  const value = knowledgeJobProgress.value;
+  return value === null ? null : Math.round(value);
+});
+
+const knowledgeOperationVisible = computed(() => knowledgeJob.value?.state === "running");
+
+// Before the job shows up in the status response there is nothing live to show:
+// reusing the previous run's phase, percent or elapsed time would look like the
+// new run is already finished.
+const knowledgeDisplayPhase = computed(() => (knowledgeOperationVisible.value ? knowledgeJob.value?.phase : undefined));
+const knowledgeDisplayPercent = computed(() => (knowledgeOperationVisible.value ? knowledgeJobPercentValue.value : null));
+
+const knowledgeStarting = computed(() => knowledgeRegenerateSubmitting.value);
+
+const knowledgeOperationShown = computed(() => knowledgeOperationVisible.value || knowledgeStarting.value);
+
+function useKnowledgeQueryExample(value: string) {
+  knowledgeQuery.value = value;
+  void runKnowledgeQuery();
+}
+
+function knowledgeHistoryEntries(kind: string): KnowledgeHistoryEntry[] {
+  const entries = knowledgeStatus.value?.history[kind] ?? [];
+  return knowledgeHistoryExpanded.value[kind] ? entries : entries.slice(0, 5);
+}
+
+function toggleKnowledgeHistory(kind: string) {
+  knowledgeHistoryExpanded.value = {
+    ...knowledgeHistoryExpanded.value,
+    [kind]: !knowledgeHistoryExpanded.value[kind],
+  };
+}
+
+function knowledgeHitCount(result: KnowledgeRetrievalResult | null, key: "raw" | "knowledge"): number {
+  return (result?.diagnostics?.searched ?? []).reduce((total, item) => total + (item.hits?.[key] ?? 0), 0);
+}
+
+async function loadKnowledgeMigratePreflight() {
+  if (!currentProject.value) return;
+  knowledgeMigrateBusy.value = true;
+  knowledgeMigrateMessage.value = "";
+  try {
+    knowledgeMigratePreflight.value = await getMigratePreflight(currentProject.value.id);
+  } catch (err) {
+    knowledgeMigrateMessage.value = errorMessage(err);
+  } finally {
+    knowledgeMigrateBusy.value = false;
+  }
+}
+
+async function runKnowledgeMigrate() {
+  if (!currentProject.value || !knowledgeMigratePreflight.value?.ok) return;
+  const projectId = currentProject.value.id;
+  knowledgeMigrateBusy.value = true;
+  knowledgeMigrateMessage.value = "正在迁移...";
+  try {
+    const result = await migrateProject(projectId);
+    knowledgeMigrateMessage.value = result.steps.map((step) => `${step.name}: ${step.status}`).join("；");
+    knowledgeMigratePreflight.value = null;
+    await loadKnowledgeStatus(projectId);
+  } catch (err) {
+    knowledgeMigrateMessage.value = errorMessage(err);
+  } finally {
+    knowledgeMigrateBusy.value = false;
+  }
+}
+
+async function prepareKnowledgeRegenerate() {
+  if (!currentProject.value) return;
+  knowledgeRegenerateBusy.value = true;
+  knowledgeRegenerateMessage.value = "";
+  knowledgePreviewExpanded.value = false;
+  try {
+    knowledgeReplacePreview.value = await getMapReplacePreview(currentProject.value.id);
+  } catch (err) {
+    knowledgeRegenerateMessage.value = errorMessage(err);
+  } finally {
+    knowledgeRegenerateBusy.value = false;
+  }
+}
+
+function cancelKnowledgeRegenerate() {
+  knowledgeReplacePreview.value = null;
+}
+
+async function confirmKnowledgeRegenerate() {
+  if (!currentProject.value) return;
+  const projectId = currentProject.value.id;
+  knowledgeRegenerateBusy.value = true;
+  knowledgeRegenerateSubmitting.value = true;
+  knowledgeReplacePreview.value = null;
+  try {
+    await regenerateMap(projectId);
+    knowledgeRegenerateMessage.value = "";
+    await loadKnowledgeStatus(projectId, { silent: true });
+    // Keep the "starting" card on screen until the job is really visible as
+    // running, otherwise it flickers away between the request and the poll.
+    for (let attempt = 0; attempt < 5 && knowledgeStatus.value?.map.job.state !== "running"; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await loadKnowledgeStatus(projectId, { silent: true });
+    }
+    if (knowledgeStatus.value?.map.job.state !== "running") {
+      pollKnowledgeStatusSoon(projectId, 1200);
+    }
+  } catch (err) {
+    knowledgeRegenerateMessage.value = errorMessage(err);
+  } finally {
+    knowledgeRegenerateBusy.value = false;
+    knowledgeRegenerateSubmitting.value = false;
+  }
+}
+
+async function runKnowledgeQuery() {
+  if (!currentProject.value || !knowledgeQuery.value.trim() || knowledgeQueryBusy.value) return;
+  knowledgeQueryBusy.value = true;
+  knowledgeQueryError.value = "";
+  try {
+    knowledgeQueryResult.value = await retrieveProjectKnowledge(currentProject.value.id, knowledgeQuery.value.trim(), "context", 6000);
+  } catch (err) {
+    knowledgeQueryError.value = errorMessage(err);
+    knowledgeQueryResult.value = null;
+  } finally {
+    knowledgeQueryBusy.value = false;
+  }
+}
+
+function knowledgeHistoryLabel(kind: string): string {
+  switch (kind) {
+    case "graph":
+      return "图谱刷新";
+    case "map":
+      return "地图维护";
+    case "regenerate":
+      return "重新生成";
+    case "migrate":
+      return "迁移";
+    default:
+      return kind;
+  }
+}
+
+function isHandwrittenKnowledgeMapFile(file: MapReplacePreviewFile): boolean {
+  return file.managedBy !== "nexus-map";
+}
+
+function knowledgeSearchedProjectIds(result: KnowledgeRetrievalResult | null): string {
+  const searched = result?.diagnostics?.searched ?? [];
+  return searched.map((item) => item.projectId).join(", ") || "-";
+}
+
+function knowledgeNotSearchedText(result: KnowledgeRetrievalResult | null): string {
+  const notSearched = result?.diagnostics?.notSearched ?? [];
+  return notSearched.map((item) => `${item.projectId || "-"}: ${item.reason}`).join("; ") || "-";
+}
 const knowledgeSyncProfile = ref<KnowledgeSyncProfile | null>(null);
 const knowledgeSyncProfileExists = ref(false);
 const knowledgeSyncStatus = ref<KnowledgeSyncState | null>(null);
@@ -624,6 +940,7 @@ function kindIcon(kind: string): string {
 }
 
 function openPage(page: Page) {
+  if (page !== "project-knowledge") stopKnowledgeStatusPolling();
   activePage.value = page;
   drawerMode.value = null;
 }
@@ -641,13 +958,25 @@ function openProject(projectId: string) {
 }
 
 async function openProjectResource(projectId: string, page: Page) {
-  if (page === "project-knowledge") knowledgeDirectory.value = null;
+  if (page === "project-knowledge") {
+    stopKnowledgeStatusPolling();
+    knowledgeStatus.value = null;
+    knowledgeStatusError.value = "";
+    knowledgeMigratePreflight.value = null;
+    knowledgeMigrateMessage.value = "";
+    knowledgeReplacePreview.value = null;
+    knowledgePreviewExpanded.value = false;
+    knowledgeRegenerateMessage.value = "";
+    knowledgeQuery.value = "";
+    knowledgeQueryResult.value = null;
+    knowledgeQueryError.value = "";
+  }
   selectedProjectId.value = projectId;
   syncProjectGroupSelection(projectId);
   activePage.value = page;
   drawerMode.value = null;
   if (page === "project-knowledge") {
-    await Promise.all([loadKnowledgeExport(projectId), loadKnowledgeSync(projectId)]);
+    await loadKnowledgeStatus(projectId);
     return;
   }
   const copies = await fetchProjectConfig(projectId);
@@ -1924,8 +2253,6 @@ async function importProjectAction() {
     // materialized AI files are reflected in the project and config copies.
     setImportProgress("正在刷新项目配置", 62);
     project = (await rescanProject(project.id)).project;
-    setImportProgress("正在准备 GBrain 知识导出", 70);
-    const knowledgeBootstrap = await bootstrapImportedProjectKnowledge(project);
 
     setImportProgress("正在完成项目导入", 96);
     await finishProjectImport(project);
@@ -1933,7 +2260,7 @@ async function importProjectAction() {
     importGroupIds.value = [];
     setImportProgress("导入完成", 100);
     showToast(
-      `已导入项目：${project.name}；AI 配置 ${initializationResult.summary.create + initializationResult.summary.update} 项，CodeGraph ${codeGraphSetup.action}${knowledgeBootstrap ? "，GBrain 已重建" : ""}`,
+      `已导入项目：${project.name}；AI 配置 ${initializationResult.summary.create + initializationResult.summary.update} 项，CodeGraph ${codeGraphSetup.action}`,
     );
   } catch (err) {
     if (project) {
@@ -1956,24 +2283,6 @@ async function importProjectAction() {
   } finally {
     importBusy.value = false;
   }
-}
-
-async function bootstrapImportedProjectKnowledge(project: Project): Promise<boolean> {
-  if (!project.knowledgeSummary?.exists) {
-    return false;
-  }
-  setImportProgress("正在采用现有 KnowledgeBase", 76);
-  const profileResponse = await fetchKnowledgeSyncProfile(project.id);
-  if (!profileResponse.exists) {
-    return false;
-  }
-  await initializeKnowledgePreview(project.id, { mode: "adopt", externalReferences: [] });
-  // Graph rebuild is synchronous; keep an animated bar visible so a large
-  // export never looks like a frozen import modal.
-  setImportProgress("正在导出并索引 GBrain 知识文档", 84, true);
-  await rebuildKnowledgeGraph(project.id);
-  setImportProgress("GBrain 知识导出完成", 94);
-  return true;
 }
 
 async function finishProjectImport(project: Project) {
@@ -2345,368 +2654,281 @@ onMounted(loadData);
             </div>
           </section>
 
-          <section v-else-if="activePage === 'project-knowledge' && currentProject" class="page active">
-            <div class="kiso-shell">
-              <header class="kiso-header">
+                              <section v-else-if="activePage === 'project-knowledge' && currentProject" class="page active">
+            <div class="knowledge-page">
+              <header class="knowledge-hero">
                 <div>
-                  <div class="kiso-eyebrow">OKF Knowledge Site</div>
-                  <h1>{{ knowledgeDocument?.frontmatter.title || `${currentProject.name} Knowledge Base` }}</h1>
-                  <p>{{ knowledgeDocument?.frontmatter.description || 'Auto-generated project knowledge site for humans and AI agents.' }}</p>
-                  <div class="kiso-meta-row">
-                    <span class="chip" :class="knowledgeExport?.manifest.summary.errors ? 'chip-red' : 'chip-green'">{{ knowledgeSiteStatus() }}</span>
-                    <span class="chip chip-purple">{{ knowledgeExport?.manifest.documentCount ?? currentProject.knowledgeSummary?.documents ?? 0 }} docs</span>
-                    <span class="chip chip-teal">{{ knowledgeExport?.manifest.summary.domains ?? currentProject.knowledgeSummary?.domains ?? 0 }} domains</span>
-                    <span class="chip chip-orange">{{ knowledgeExport?.manifest.summary.workflows ?? currentProject.knowledgeSummary?.workflows ?? 0 }} workflows</span>
-                    <span class="chip chip-gray">exported {{ knowledgeExport?.manifest.exportedAt ? formatShortDate(knowledgeExport.manifest.exportedAt) : '-' }}</span>
-                  </div>
+                  <div class="kiso-eyebrow">Knowledge Map</div>
+                  <h2>{{ currentProject.name }}</h2>
+                  <p class="muted">检索只使用原文索引、graphify 结构图和轻量地图。迁移、重新生成、状态与诊断都在这里。</p>
                 </div>
-                <div class="kiso-header-actions">
-                  <button class="btn-secondary" type="button" @click="activeKnowledgeView = 'source'">Source</button>
-                  <button class="btn-primary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation" @click="refreshKnowledgeExportForCurrentProject">
-                    {{ knowledgeBusy ? "Generating..." : "Regenerate" }}
-                  </button>
+                <div class="knowledge-hero-actions">
+                  <span v-if="knowledgeStatus" class="chip" :class="knowledgeStatus.migrated ? 'chip-green' : 'chip-orange'">{{ knowledgeStatus.migrated ? "已迁移" : "未迁移" }}</span>
+                  <span v-if="knowledgeStatus && knowledgeStatus.map.job.state === 'running'" class="chip chip-running"><span class="knowledge-running-dot"></span>生成中</span>
+                  <button class="btn-secondary" type="button" :disabled="knowledgeStatusLoading" @click="loadKnowledgeStatus()">{{ knowledgeStatusLoading ? "刷新中..." : "刷新状态" }}</button>
                 </div>
               </header>
-              <div v-if="knowledgeError" class="empty-state danger">{{ knowledgeError }}</div>
-              <nav class="kiso-tabs" aria-label="Knowledge views">
-                <button type="button" :class="{ active: activeKnowledgeView === 'docs' }" @click="activeKnowledgeView = 'docs'">Docs</button>
-                <button type="button" :class="{ active: activeKnowledgeView === 'sync' }" @click="activeKnowledgeView = 'sync'">Sync</button>
-                <button type="button" :class="{ active: activeKnowledgeView === 'check' }" @click="activeKnowledgeView = 'check'">Check</button>
-                <button type="button" :class="{ active: activeKnowledgeView === 'routing' }" @click="activeKnowledgeView = 'routing'">Routing</button>
-                <button type="button" :class="{ active: activeKnowledgeView === 'maintenance' }" @click="activeKnowledgeView = 'maintenance'">Maintenance</button>
-                <button type="button" :class="{ active: activeKnowledgeView === 'source' }" @click="activeKnowledgeView = 'source'">Source</button>
-              </nav>
+              <div v-if="knowledgeStatusLoading && !knowledgeStatus" class="empty-inline">正在读取知识库状态...</div>
+              <div v-if="knowledgeStatusError" class="empty-state danger">{{ knowledgeStatusError }}</div>
 
-              <div class="kiso-layout">
-                <aside class="kiso-sidebar">
-                  <div class="kiso-filter-label">Filter by title</div>
-                  <input v-model="knowledgeSearch" class="field-input" type="search" placeholder="Filter" />
-                  <KnowledgeTreeView :nodes="knowledgeTreeNodes(knowledgeExport?.tree)" :selected-path="selectedKnowledgePath" @open="openKnowledgeNode" />
-                </aside>
+              <div v-if="knowledgeOperationShown" class="knowledge-operation is-running">
+                <div class="knowledge-operation-head">
+                  <span class="chip chip-running">
+                    <span class="knowledge-running-dot"></span>
+                    {{ knowledgeOperationVisible ? "运行中" : "启动中" }}
+                  </span>
+                  <div class="knowledge-operation-title">
+                    <strong>{{ knowledgeOperationVisible ? knowledgePhaseLabel(knowledgeJob?.phase) : "正在启动地图任务" }}</strong>
+                    <small>{{ knowledgeOperationVisible ? (knowledgeJob?.message || "OpenWiki 正在生成地图") : "正在提交重新生成请求，请稍候" }}</small>
+                  </div>
+                  <div class="knowledge-operation-meta">
+                    <span v-if="knowledgeOperationVisible && knowledgeJob?.startedAt">已运行 {{ formatKnowledgeElapsed(knowledgeJob?.startedAt) }}</span>
+                    <span v-if="knowledgeDisplayPercent !== null">{{ knowledgeDisplayPercent }}%</span>
+                  </div>
+                </div>
+                <ol class="knowledge-steps">
+                  <li
+                    v-for="(step, index) in knowledgePhaseSteps"
+                    :key="step.id"
+                    :class="{
+                      done: index < knowledgePhaseIndex(knowledgeDisplayPhase),
+                      active: index === knowledgePhaseIndex(knowledgeDisplayPhase),
+                    }"
+                  >
+                    <span class="knowledge-step-dot"></span>
+                    {{ step.label }}
+                  </li>
+                </ol>
+                <div
+                  class="knowledge-progress-track"
+                  :class="{ determinate: knowledgeDisplayPercent !== null }"
+                  role="progressbar"
+                  :aria-valuenow="knowledgeDisplayPercent ?? undefined"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-label="Knowledge map progress"
+                >
+                  <span v-if="knowledgeDisplayPercent !== null" class="knowledge-progress-fill" :style="{ width: knowledgeDisplayPercent + '%' }"></span>
+                  <span v-else class="knowledge-progress-indeterminate"></span>
+                </div>
+                <p class="knowledge-operation-hint">任务在后台运行，可以离开本页；成功后旧地图会被整体替换，失败则保持原样。</p>
+              </div>
 
-                <main class="kiso-main">
-                  <article v-if="activeKnowledgeView === 'docs'" class="kiso-article">
-                    <template v-if="knowledgeDocument">
-                      <div class="kiso-article-head">
-                        <div>
-                          <div class="kiso-path mono">{{ knowledgeDocument.path }}</div>
-                          <h2>{{ knowledgeDocument.title }}</h2>
+              <div v-if="knowledgeStatus" class="stats-row">
+                <div class="stat-card"><div class="stat-icon purple">G</div><div><div class="stat-num">{{ knowledgeStatus.graph.installed ? "已装" : "未装" }}</div><div class="stat-label">Graphify</div></div></div>
+                <div class="stat-card"><div class="stat-icon teal">C</div><div><div class="stat-num">{{ knowledgeStatus.codegraph.initialized ? "已建" : "未建" }}</div><div class="stat-label">CodeGraph</div></div></div>
+                <div class="stat-card"><div class="stat-icon orange">S</div><div><div class="stat-num">{{ knowledgeStatus.sourceIndex.files }}</div><div class="stat-label">原文文件</div></div></div>
+                <div class="stat-card"><div class="stat-icon purple">M</div><div><div class="stat-num">{{ knowledgeStatus.map.entries }}</div><div class="stat-label">地图条目 · {{ knowledgeStatus.map.stale }} 过期</div></div></div>
+              </div>
+
+              <div v-if="knowledgeStatus" class="knowledge-layout">
+                <div class="knowledge-column">
+                  <section class="panel">
+                    <div class="panel-header">
+                      <div class="panel-title">检索状态</div>
+                      <span v-if="knowledgeStatus.map.job.state === 'running'" class="chip chip-running"><span class="knowledge-running-dot"></span>运行中</span>
+                    </div>
+                    <div class="panel-body">
+                      <div class="knowledge-sync-facts">
+                        <div><span>迁移</span><strong>{{ knowledgeStatus.migrated ? "已迁移" : "未迁移" }}</strong></div>
+                        <div><span>graphify</span><strong>{{ knowledgeStatus.graph.installed ? (knowledgeStatus.graph.version || "已安装") : "未安装" }}</strong></div>
+                        <div><span>graphify MCP</span><strong>{{ knowledgeStatus.graph.mcp.ok ? "可用" : (knowledgeStatus.graph.mcp.reason || "不可用") }}</strong></div>
+                        <div><span>CodeGraph</span><strong>{{ knowledgeStatus.codegraph.installed ? (knowledgeStatus.codegraph.initialized ? "已初始化" : "未初始化") : "未安装" }}</strong></div>
+                        <div><span>原文索引</span><strong>{{ knowledgeStatus.sourceIndex.state || "unknown" }} · {{ knowledgeStatus.sourceIndex.files }} 文件{{ knowledgeStatus.sourceIndex.truncated ? " · 已截断" : "" }}</strong></div>
+                        <div><span>地图</span><strong>{{ knowledgeStatus.map.domains }} 领域 · {{ knowledgeStatus.map.entries }} 条目</strong></div>
+                        <div><span>OpenWiki 生成器</span><strong>{{ knowledgeStatus.map.generatorConfigured ? "已配置" : "未配置" }}</strong></div>
+                      </div>
+                      <p v-if="knowledgeStatus.graph.reason" class="muted">{{ knowledgeStatus.graph.reason }}</p>
+                      <p v-if="knowledgeStatus.graph.refreshedAt" class="muted">图谱刷新：{{ formatDateTime(knowledgeStatus.graph.refreshedAt) }}</p>
+                      <p v-if="knowledgeStatus.sourceIndex.reason" class="muted">{{ knowledgeStatus.sourceIndex.reason }}</p>
+                      <p v-if="knowledgeStatus.map.maintenance.lastHead" class="muted">最近维护提交：{{ knowledgeStatus.map.maintenance.lastHead.slice(0, 12) }}</p>
+                      <p v-if="knowledgeStatus.map.maintenance.lastError" class="notice danger">{{ knowledgeStatus.map.maintenance.lastError }}</p>
+                    </div>
+                  </section>
+
+                  <section v-if="!knowledgeStatus.migrated" class="panel">
+                    <div class="panel-header"><div class="panel-title">迁移到 graphify + CodeGraph</div></div>
+                    <div class="panel-body">
+                      <p class="muted">迁移前会逐项检查依赖；迁移只写入配置、规则与建图，地图在迁移后异步生成。</p>
+                      <div class="knowledge-sync-actions">
+                        <button class="btn-secondary" type="button" :disabled="knowledgeMigrateBusy" @click="loadKnowledgeMigratePreflight">{{ knowledgeMigrateBusy ? "检查中..." : "检查依赖" }}</button>
+                        <button class="btn-primary" type="button" :disabled="knowledgeMigrateBusy || !knowledgeMigratePreflight?.ok" @click="runKnowledgeMigrate">{{ knowledgeMigrateBusy ? "迁移中..." : "一键迁移" }}</button>
+                      </div>
+                      <div v-if="knowledgeMigrateBusy" class="knowledge-job-banner">
+                        <div class="knowledge-job-head"><span class="chip chip-running"><span class="knowledge-running-dot"></span>运行中</span><strong>正在写入配置、规则与建图</strong></div>
+                        <p class="muted">通常需要几十秒到几分钟，请保持页面打开。</p>
+                        <div class="knowledge-progress-track"><span class="knowledge-progress-indeterminate"></span></div>
+                      </div>
+                      <div v-if="knowledgeMigratePreflight" class="knowledge-policy-list">
+                        <div v-for="item in knowledgeMigratePreflight.items" :key="item.id" class="knowledge-policy-row">
+                          <span class="chip" :class="item.ok ? 'chip-green' : (item.blocking ? 'chip-red' : 'chip-orange')">{{ item.ok ? "ok" : (item.blocking ? "缺少" : "提示") }}</span>
+                          <strong>{{ item.name }}</strong>
+                          <span>{{ item.detail }}</span>
+                          <small v-if="!item.ok">{{ item.hint }}</small>
                         </div>
-                        <span v-if="knowledgeDocument.frontmatter.type" class="chip chip-purple">{{ knowledgeDocument.frontmatter.type }}</span>
                       </div>
-                      <div v-if="knowledgeDocument.frontmatter.tags?.length" class="knowledge-tag-row">
-                        <span v-for="tag in knowledgeDocument.frontmatter.tags" :key="tag" class="chip chip-gray">{{ tag }}</span>
-                      </div>
-                      <div class="knowledge-actions">
-                        <button class="link-btn" type="button" @click="copyText(knowledgeDocument.path)">Copy Path</button>
-                        <button class="link-btn" type="button" @click="copyText(knowledgeDocument.raw)">Copy Markdown Source</button>
-                      </div>
-                      <div class="knowledge-html" @click="onKnowledgeRenderedClick" v-html="knowledgeDocument.html"></div>
-                    </template>
-                    <div v-else class="empty-state">Select a document from the navigation.</div>
-                  </article>
+                      <p v-if="knowledgeMigrateMessage" class="notice">{{ knowledgeMigrateMessage }}</p>
+                    </div>
+                  </section>
 
-                  <article v-else-if="activeKnowledgeView === 'sync'" class="kiso-article knowledge-sync-panel">
-                    <div class="kiso-article-head">
+                  <section v-else class="panel">
+                    <div class="panel-header">
                       <div>
-                        <h2>Knowledge Sync</h2>
-                        <p class="muted">CodeGraph 提供代码事实，OpenWiki 在隔离快照中生成 Markdown，Nexus 校验后只产生待审核 Proposal。</p>
+                        <div class="panel-title">轻量地图</div>
+                        <div class="drawer-subtitle">由 OpenWiki 导航页转换，写入 KnowledgeBase/project/domains。</div>
                       </div>
-                      <span
-                        class="chip"
-                        :class="currentKnowledgeOperation ? 'chip-running' : 'chip-purple'"
-                        :aria-label="currentKnowledgeOperation ? 'running' : undefined"
-                      >
-                        <span v-if="currentKnowledgeOperation" class="knowledge-running-dot" aria-hidden="true"></span>
-                        {{ currentKnowledgeOperation ? "running" : (knowledgeSyncStatus?.status || "uninitialized") }}
-                        <span v-if="currentKnowledgeOperation" class="knowledge-running-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                      </span>
+                      <span class="chip chip-gray">{{ knowledgeStatus.map.domains }} 领域 · {{ knowledgeStatus.map.entries }} 条目</span>
                     </div>
-
-                    <div class="knowledge-sync-facts">
-                      <div><span>branch</span><strong class="mono">{{ knowledgeSyncStatus?.branch || "-" }}</strong></div>
-                      <div><span>last processed</span><strong class="mono">{{ knowledgeSyncStatus?.lastProcessedCommit?.slice(0, 12) || "-" }}</strong></div>
-                      <div><span>OpenWiki</span><strong>{{ knowledgeSyncProfile?.openWiki.enabled ? `v${knowledgeSyncProfile.openWiki.version}` : "disabled" }}</strong></div>
-                      <div><span>CodeGraph</span><strong>{{ knowledgeSyncProfile?.codeGraph.enabled ? `depth ${knowledgeSyncProfile.codeGraph.impactDepth}` : "disabled" }}</strong></div>
-                    </div>
-
-                    <section class="knowledge-sync-section">
-                      <div class="knowledge-sync-section-head">
-                        <div>
-                          <h3>1. 扫描策略</h3>
-                          <p class="muted">AI 只根据 Git 文件清单、目录统计、Manifest、README 和 CodeGraph 摘要提议规则；Nexus 再做硬安全校验。</p>
-                        </div>
-                        <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation" @click="discoverKnowledgePolicyForCurrentProject">生成策略</button>
-                          <button class="btn-primary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfile" @click="saveKnowledgePolicyForCurrentProject">保存 Setting.yaml</button>
-                        </div>
-                      </div>
-                      <div v-if="knowledgeDiscovery" class="knowledge-discovery-summary">
-                        <span class="chip chip-teal">{{ knowledgeDiscovery.proposal.inventory.trackedFiles }} tracked</span>
-                        <span class="chip chip-purple">{{ knowledgeDiscovery.proposal.rules.length }} rules</span>
-                        <span class="chip chip-orange">{{ knowledgeDiscovery.proposal.uncertain.length }} uncertain</span>
-                        <span class="chip chip-gray">{{ knowledgeDiscovery.proposal.aiRefined ? "AI refined" : "deterministic fallback" }}</span>
-                      </div>
-                      <div v-if="knowledgeSyncProfile?.scan.rules.length" class="knowledge-policy-list">
-                        <div v-for="rule in knowledgeSyncProfile.scan.rules" :key="`${rule.action}-${rule.pattern}`" class="knowledge-policy-row">
-                          <span class="chip" :class="rule.action === 'include' ? 'chip-green' : 'chip-red'">{{ rule.action }}</span>
-                          <code>{{ rule.pattern }}</code>
-                          <span>{{ rule.category || "general" }}</span>
-                          <small>{{ rule.reason }}</small>
-                          <b v-if="rule.confidence">{{ Math.round(rule.confidence * 100) }}%</b>
-                        </div>
-                      </div>
-                      <div v-else class="empty-inline">尚未生成或保存项目扫描策略。</div>
-                      <ul v-if="knowledgeDiscovery?.proposal.warnings.length" class="knowledge-list">
-                        <li v-for="warning in knowledgeDiscovery.proposal.warnings" :key="warning">{{ warning }}</li>
-                      </ul>
-                      <div v-if="knowledgeSyncProfile" class="knowledge-schedule-settings">
-                        <label class="knowledge-schedule-toggle">
-                          <input v-model="knowledgeSyncProfile.schedule.enabled" type="checkbox" />
-                          <span>启用定时 KB 增量同步</span>
-                        </label>
-                        <label class="knowledge-schedule-interval">
-                          <span>检查间隔（分钟）</span>
-                          <input v-model.number="knowledgeSyncProfile.schedule.intervalMinutes" class="field-input" type="number" min="1" max="10080" step="1" :disabled="!knowledgeSyncProfile.schedule.enabled" />
-                        </label>
-                        <p class="muted">只读取已提交变更；HEAD 未变化时跳过 OpenWiki 和模型调用。有效 Proposal 会自动应用默认勾选的安全 KB 页面，人工维护页与删除操作留待审阅。</p>
-                      </div>
-                    </section>
-
-                    <section class="knowledge-sync-section">
-                      <div class="knowledge-sync-section-head">
-                        <div>
-                          <h3>2. 初始化 / 增量检查</h3>
-                          <p class="muted">先通过“采用现有 KB”或“初始化 Proposal”建立提交基线；之后可在扫描策略中启用定时增量同步。</p>
-                        </div>
-                        <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('adopt')">
-                            {{ currentKnowledgeOperation?.operation === "adopt" ? "采用中…" : "采用现有 KB" }}
-                          </button>
-                          <select v-model="knowledgeGenerationModel" class="field-input knowledge-scope-select" aria-label="本次生成模型" :disabled="knowledgeBusy || !!currentKnowledgeOperation">
-                            <option value="">GPT-6 Luna（默认）</option>
-                            <option value="local">使用 OpenWiki 本机设置</option>
-                          </select>
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('enrich')">
-                            {{ currentKnowledgeOperation?.operation === "enrich" ? "补全中…" : "检查并补全" }}
-                          </button>
-                          <button class="btn-primary" type="button" :disabled="(knowledgeBusy && !projectHasRunningInitialization) || (!!currentKnowledgeOperation && currentKnowledgeOperation.operation !== 'initialize') || !knowledgeSyncProfileExists" @click="runKnowledgeInitialization('initialize')">
-                            {{ projectHasRunningInitialization ? "重新生成 Proposal" : "初始化 Proposal" }}
-                          </button>
-                          <button class="btn-secondary" type="button" :disabled="knowledgeBusy || !!currentKnowledgeOperation || !knowledgeSyncProfileExists" @click="checkKnowledgeUpdatesForCurrentProject">
-                            {{ currentKnowledgeOperation?.operation === "auto-enrich" ? "检查中…" : "检查 Git 更新" }}
-                          </button>
-                        </div>
-                      </div>
-                      <div v-if="currentKnowledgeOperation" class="knowledge-operation-status" role="status" aria-live="polite">
-                        <span class="chip chip-running" aria-label="running">
-                          <span class="knowledge-running-dot" aria-hidden="true"></span>
-                          running
-                          <span class="knowledge-running-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                        </span>
-                        <div class="knowledge-operation-copy">
-                          <strong>{{ knowledgeProgressLabel() }}</strong>
-                          <small>{{ knowledgeOperationLabel() }} · 已耗时 {{ formatKnowledgeOperationElapsed() }}</small>
-                        </div>
-                        <div class="knowledge-progress-track" aria-label="Knowledge operation progress">
-                          <span
-                            :class="{ 'knowledge-progress-indeterminate': knowledgeProgressIsIndeterminate() }"
-                            :style="knowledgeProgressIsIndeterminate() ? undefined : { width: `${currentKnowledgeOperation?.progressRun?.progress ?? 0}%` }"
-                          ></span>
-                        </div>
-                      </div>
-                      <textarea v-model="knowledgeExternalReferences" class="field-input knowledge-external-input" rows="3" placeholder="可选：每行一个飞书文档 HTTPS 链接，仅用于本次初始化/补全"></textarea>
-                      <div v-if="knowledgeRunGroups.length" class="knowledge-run-list">
-                        <component
-                          :is="group.routine ? 'details' : 'div'"
-                          v-for="group in knowledgeRunGroups"
-                          :key="String(group.routine)"
-                          :class="{ 'knowledge-run-details': group.routine }"
-                        >
-                          <summary v-if="group.routine">
-                            常规检查（{{ group.runs.length }} 条） · 最近 {{ formatDateTime(group.runs[0].startedAt) }}
-                          </summary>
-                          <div class="knowledge-run-list">
-                            <div v-for="run in group.runs" :key="run.id" class="knowledge-run-row">
-                              <span
-                                class="chip"
-                                :class="run.status === 'succeeded' ? 'chip-green' : (run.status === 'running' ? 'chip-running' : (run.status === 'cancelled' ? 'chip-gray' : 'chip-red'))"
-                                :aria-label="run.status"
-                              >
-                                <span v-if="run.status === 'running'" class="knowledge-running-dot" aria-hidden="true"></span>
-                                {{ run.status }}
-                                <span v-if="run.status === 'running'" class="knowledge-running-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                              </span>
-                              <strong>{{ run.trigger === 'scheduled' ? '自动检查' : run.trigger === 'manual' ? '手动检查' : run.kind }}</strong>
-                              <span>
-                                {{ knowledgeRunStageLabel(run) }}{{ run.stageMessage ? `：${run.stageMessage}` : "" }}{{ typeof run.progress === "number" ? ` (${run.progress}%)` : "" }}
-                                <small v-if="run.requestedModel"> · 请求 {{ run.requestedModel }}</small>
-                              </span>
-                              <code>{{ run.targetRevision?.slice(0, 12) }}</code>
-                              <time :datetime="run.startedAt" :title="formatDateTime(run.startedAt)">{{ formatShortDate(run.startedAt) }}</time>
-                              <small v-if="run.reason" class="knowledge-run-reason">{{ run.reason }}</small>
-                              <div v-if="run.status === 'failed' && run.error" class="knowledge-run-error" role="alert">
-                                <strong>{{ run.stage ? `失败于「${knowledgeStageLabel(run.stage)}」` : '任务失败' }}{{ run.progress ? ` (${run.progress}%)` : "" }}</strong>
-                                <pre>{{ run.error }}</pre>
-                                <small v-if="run.kind === 'initialize'">已完成的领域已缓存，修复问题后再次点击初始化会从失败的领域继续。</small>
-                              </div>
-                            </div>
-                          </div>
-                        </component>
-                      </div>
-                    </section>
-
-                    <section class="knowledge-sync-section">
-                      <div class="knowledge-sync-section-head">
-                        <div>
-                          <h3>3. Proposal 审核</h3>
-                          <p class="muted">Pending Proposal 不参与稳定知识检索。应用前会再次检查项目路径与当前 HEAD，防止过期结果覆盖。</p>
-                        </div>
-                        <div class="knowledge-sync-actions">
-                          <button class="btn-secondary" type="button" :disabled="knowledgeProposalActionBusy || !knowledgeProposalPending" @click="rejectSelectedKnowledgeProposal">拒绝</button>
-                          <button
-                            class="btn-primary"
-                            type="button"
-                            :disabled="knowledgeProposalActionBusy || !knowledgeProposalCanApply || !selectedKnowledgeProposalPaths.length"
-                            :aria-describedby="knowledgeProposalPending ? 'knowledge-proposal-selection' : undefined"
-                            @click="applySelectedKnowledgeProposal"
-                          >
-                            {{ applyingKnowledgeProposal ? "正在应用…" : `应用所选文件（${selectedKnowledgeProposalPaths.length}）` }}
-                          </button>
-                        </div>
-                      </div>
-                      <div v-if="knowledgeProposals.length" class="knowledge-proposal-tabs">
-                        <button v-for="proposal in knowledgeProposals" :key="proposal.id" type="button" :disabled="applyingKnowledgeProposal" :class="{ active: selectedKnowledgeProposal?.id === proposal.id }" @click="selectKnowledgeProposal(proposal)">
-                          {{ proposal.id }} · {{ proposal.status }}
+                    <div class="panel-body">
+                      <div class="knowledge-sync-actions knowledge-map-actions">
+                        <button class="btn-primary" type="button" :disabled="knowledgeRegenerateBusy || knowledgeStatus.map.job.state === 'running'" @click="prepareKnowledgeRegenerate">
+                          <span v-if="knowledgeRegenerateBusy" class="btn-spinner" aria-hidden="true"></span>
+                          {{ knowledgeStatus.map.job.state === "running" ? "重新生成中..." : (knowledgeRegenerateSubmitting ? "正在启动..." : (knowledgeRegenerateBusy ? "读取替换范围..." : "重新生成地图")) }}
                         </button>
+                        <button class="btn-secondary" type="button" :disabled="knowledgeStatusLoading" @click="loadKnowledgeStatus()">刷新状态</button>
+                        <span v-if="knowledgeStatus.map.stale > 0" class="chip chip-orange">{{ knowledgeStatus.map.stale }} 个条目已过期</span>
                       </div>
-                      <div v-if="currentKnowledgeProposalFeedback?.failed" class="notice danger" role="alert">{{ currentKnowledgeProposalFeedback.message }}</div>
-                      <div v-else-if="currentKnowledgeProposalFeedback" class="notice success" role="status">{{ currentKnowledgeProposalFeedback.message }}</div>
-                      <template v-if="selectedKnowledgeProposal">
-                        <div class="knowledge-sync-facts">
-                          <div><span>base</span><strong class="mono">{{ selectedKnowledgeProposal.baseRevision?.slice(0, 12) || "-" }}</strong></div>
-                          <div><span>target</span><strong class="mono">{{ selectedKnowledgeProposal.targetRevision.slice(0, 12) }}</strong></div>
-                          <div><span>compiler</span><strong>OpenWiki {{ selectedKnowledgeProposal.compilerVersion }}</strong></div>
-                          <div v-if="selectedKnowledgeProposal.requestedModel"><span>请求模型</span><strong>{{ selectedKnowledgeProposal.requestedModel }}</strong></div>
-                          <div><span>mode</span><strong>{{ selectedKnowledgeProposal.automatic ? "scheduled" : "manual" }}</strong></div>
-                          <div><span>validation</span><strong>{{ selectedKnowledgeProposal.validation.valid ? "valid" : "errors" }}</strong></div>
+
+                      <div v-if="knowledgeStatus.map.job.state === 'done' && knowledgeStatus.map.job.message" class="knowledge-result-banner success">
+                        <span class="chip chip-green">完成</span>
+                        <div>
+                          <strong>地图已生成并替换旧文档</strong>
+                          <small>{{ knowledgeStatus.map.job.message }}<template v-if="knowledgeStatus.map.job.startedAt"> · {{ formatDateTime(knowledgeStatus.map.job.startedAt) }}</template></small>
                         </div>
-                        <p v-if="knowledgeProposalPending" id="knowledge-proposal-selection" class="form-hint" role="status">
-                          <template v-if="!knowledgeProposalCanApply">校验未通过，请查看下方错误。</template>
-                          <template v-else-if="applyingKnowledgeProposal && !currentKnowledgeProposalFeedback">正在应用所选文件…</template>
-                          <template v-else-if="currentKnowledgeOperation">请等待当前知识库任务结束后再应用。</template>
-                          <template v-else-if="!knowledgeProposalRemaining">没有待应用的文件。</template>
-                          <template v-else-if="!selectedKnowledgeProposalPaths.length">有 {{ knowledgeProposalRemaining }} 个文件待审核，请先勾选要应用的文件。</template>
-                          <template v-else>已选 {{ selectedKnowledgeProposalPaths.length }} / {{ knowledgeProposalRemaining }} 个待审核文件。</template>
-                        </p>
-                        <div v-for="change in selectedKnowledgeProposal.changes" :key="change.path" class="knowledge-change-card">
-                          <label>
-                            <input type="checkbox" :checked="change.applied || selectedKnowledgeProposalPaths.includes(change.path)" :disabled="change.applied || !knowledgeProposalCanApply || applyingKnowledgeProposal" @change="toggleKnowledgeProposalPath(change.path)" />
-                            <span class="chip chip-purple">{{ change.action }}</span>
-                            <code>{{ change.path }}</code>
-                            <span v-if="change.applied" class="chip chip-green">applied</span>
-                          </label>
-                          <details>
-                            <summary>查看 before / after</summary>
-                            <div class="knowledge-diff-grid">
-                              <pre>{{ change.before || "(new file)" }}</pre>
-                              <pre>{{ change.after || "(deleted)" }}</pre>
-                            </div>
-                          </details>
+                      </div>
+
+                      <div v-else-if="knowledgeStatus.map.job.state === 'failed'" class="knowledge-result-banner failed">
+                        <span class="chip chip-red">失败</span>
+                        <div>
+                          <strong>上次生成失败，旧地图已保留</strong>
+                          <small>{{ knowledgeStatus.map.job.message || "未知原因" }}</small>
                         </div>
-                        <ul v-if="selectedKnowledgeProposal.validation.errors.length || selectedKnowledgeProposal.validation.warnings.length" class="knowledge-list">
-                          <li v-for="error in selectedKnowledgeProposal.validation.errors" :key="`error-${error}`" class="issue-error">{{ error }}</li>
-                          <li v-for="warning in selectedKnowledgeProposal.validation.warnings" :key="`warning-${warning}`" class="issue-warning">{{ warning }}</li>
-                        </ul>
-                        <div v-if="selectedKnowledgeProposal.evidence.length" class="knowledge-evidence-list">
-                          <div v-for="evidence in selectedKnowledgeProposal.evidence" :key="`${evidence.kind}-${evidence.source}`">
-                            <span class="chip chip-gray">{{ evidence.kind }}</span>
-                            <strong>{{ evidence.source }}</strong>
-                            <p>{{ evidence.summary }}</p>
+                      </div>
+
+                      <div v-if="knowledgeReplacePreview" class="knowledge-confirm-card">
+                        <div class="knowledge-confirm-head">
+                          <div>
+                            <strong>确认替换地图文档</strong>
+                            <p class="muted">OpenWiki 重新生成成功后，会整体替换下列文件；取消不会写入任何内容。</p>
                           </div>
                         </div>
-                      </template>
-                      <div v-else class="empty-inline">当前没有知识更新 Proposal。</div>
-                    </section>
-                  </article>
-
-                  <article v-else-if="activeKnowledgeView === 'check'" class="kiso-article">
-                    <div class="kiso-article-head"><h2>OKF validation</h2><span class="chip" :class="knowledgeExport?.manifest.summary.errors ? 'chip-red' : 'chip-green'">{{ knowledgeSiteStatus() }}</span></div>
-                    <div v-if="knowledgeValidationIssues(knowledgeExport?.validation).length === 0" class="empty-inline">No validation issues.</div>
-                    <ul v-else class="knowledge-list">
-                      <li v-for="issue in knowledgeValidationIssues(knowledgeExport?.validation)" :key="`${issue.code}-${issue.path}-${issue.line ?? 0}`" :class="`issue-${issue.severity}`">
-                        <strong>{{ issue.severity }}</strong> {{ issue.code }} — {{ issue.path }}<span v-if="issue.line">:{{ issue.line }}</span> — {{ issue.message }}
-                      </li>
-                    </ul>
-                  </article>
-
-                  <article v-else-if="activeKnowledgeView === 'routing'" class="kiso-article">
-                    <div class="kiso-article-head">
-                      <h2>知识目录</h2>
-                      <button class="btn-secondary" type="button" :disabled="knowledgeBusy" @click="searchKnowledgeForCurrentProject">查找入口</button>
-                    </div>
-                    <input v-model="knowledgeRouteTask" class="field-input" placeholder="例如：帮我查看事件上报" @keyup.enter="searchKnowledgeForCurrentProject" />
-                    <div v-if="knowledgeDirectory" class="knowledge-route-result">
-                      <div v-if="!knowledgeDirectory.entries.length" class="empty-inline">没有匹配的目录条目。可以换个问法，或生成并应用新版知识目录。</div>
-                      <section v-for="entry in knowledgeDirectory.entries" :key="`${entry.projectId}:${entry.scope}:${entry.title}:${entry.targets[0]?.path}`" class="knowledge-match-card">
-                        <h3>{{ entry.title }} <span v-if="entry.scope === 'global'" class="chip chip-purple">跨项目</span></h3>
-                        <ol class="knowledge-list">
-                          <li v-for="target in entry.targets" :key="`${target.projectId}:${target.path}:${target.symbol}`">
-                            <strong>{{ target.symbol || target.purpose || target.kind }}</strong>
-                            <p v-if="target.symbol && target.purpose" class="muted">{{ target.purpose }}</p>
-                            <span class="muted">{{ target.projectId }} · {{ target.kind }} · </span>
-                            <button class="link-btn mono" type="button" title="复制相对路径" @click="copyText(target.path)">{{ target.path }}</button>
-                            <span v-if="target.date || target.status" class="muted"> · {{ [target.date, target.status].filter(Boolean).join(" · ") }}</span>
+                        <div class="knowledge-confirm-summary">
+                          <span class="chip chip-gray">共 {{ knowledgeReplaceSummary.total }} 个文件</span>
+                          <span class="chip chip-teal">Nexus 管理 {{ knowledgeReplaceSummary.managed }}</span>
+                          <span v-if="knowledgeReplaceSummary.handwritten" class="chip chip-orange">手写文档 {{ knowledgeReplaceSummary.handwritten }}</span>
+                        </div>
+                        <div v-if="!knowledgeReplaceSummary.total" class="empty-inline">当前没有旧地图文档，将直接生成。</div>
+                        <ul v-else class="knowledge-list knowledge-confirm-list">
+                          <li v-for="file in knowledgePreviewFiles" :key="file.path">
+                            <code>{{ file.path }}</code>
+                            <span v-if="isHandwrittenKnowledgeMapFile(file)" class="chip chip-orange">手写</span>
                           </li>
-                        </ol>
-                      </section>
-                    </div>
-                  </article>
+                        </ul>
+                        <button
+                          v-if="knowledgeReplaceSummary.total > 8"
+                          class="link-btn knowledge-confirm-toggle"
+                          type="button"
+                          @click="knowledgePreviewExpanded = !knowledgePreviewExpanded"
+                        >
+                          {{ knowledgePreviewExpanded ? "收起文件列表" : `展开全部 ${knowledgeReplaceSummary.total} 个文件` }}
+                        </button>
+                        <div class="knowledge-sync-actions">
+                          <button class="btn-secondary" type="button" @click="cancelKnowledgeRegenerate">取消</button>
+                          <button class="btn-primary" type="button" :disabled="knowledgeRegenerateBusy" @click="confirmKnowledgeRegenerate">
+                            <span v-if="knowledgeRegenerateBusy" class="btn-spinner" aria-hidden="true"></span>
+                            {{ knowledgeRegenerateBusy ? "正在启动..." : "确认取代" }}
+                          </button>
+                        </div>
+                      </div>
 
-                  <article v-else-if="activeKnowledgeView === 'maintenance'" class="kiso-article">
-                    <div class="kiso-article-head"><h2>Maintenance report</h2><span class="chip chip-gray">read-only</span></div>
-                    <div class="kiso-route-grid">
-                      <div>Stale: <strong>{{ knowledgeMaintenance(knowledgeExport?.maintenance).staleDocuments.length }}</strong></div>
-                      <div>Large: <strong>{{ knowledgeMaintenance(knowledgeExport?.maintenance).largeDocuments.length }}</strong></div>
-                      <div>Duplicate rules: <strong>{{ knowledgeMaintenance(knowledgeExport?.maintenance).duplicateRules.length }}</strong></div>
-                    </div>
-                    <ul class="knowledge-list">
-                      <li v-for="action in knowledgeMaintenance(knowledgeExport?.maintenance).suggestedActions" :key="action">{{ action }}</li>
-                    </ul>
-                  </article>
-
-                  <article v-else class="kiso-article">
-                    <div class="kiso-article-head"><h2>Generated source</h2><button class="link-btn" type="button" @click="copyText(knowledgeSourceText())">Copy JSON</button></div>
-                    <pre class="code-block">{{ knowledgeSourceText() }}</pre>
-                  </article>
-                </main>
-
-                <aside class="kiso-aside">
-                  <section>
-                    <h3>On this page</h3>
-                    <div v-if="knowledgeHeadings().length === 0" class="empty-inline">No headings.</div>
-                    <button v-for="heading in knowledgeHeadings()" :key="`${heading.level}-${heading.text}`" class="kiso-toc-item" :class="`level-${heading.level}`" type="button">{{ heading.text }}</button>
-                  </section>
-                  <section>
-                    <h3>Document</h3>
-                    <div class="kiso-doc-facts">
-                      <div><span>path</span><strong class="mono">{{ selectedKnowledgePath || '-' }}</strong></div>
-                      <div><span>type</span><strong>{{ knowledgeDocument?.frontmatter.type || '-' }}</strong></div>
-                      <div><span>timestamp</span><strong>{{ knowledgeDocument?.frontmatter.timestamp || '-' }}</strong></div>
+                      <p v-if="knowledgeRegenerateMessage" class="notice danger">{{ knowledgeRegenerateMessage }}</p>
+                      <p v-if="!knowledgeReplacePreview" class="muted knowledge-map-note">生成期间会调用 OpenWiki，通常需要几分钟；旧地图在成功前保持不变。</p>
                     </div>
                   </section>
-                  <section v-if="currentKnowledgeIssues().length">
-                    <h3>Current issues</h3>
-                    <ul class="knowledge-list">
-                      <li v-for="issue in currentKnowledgeIssues()" :key="issue.code" :class="`issue-${issue.severity}`">{{ issue.code }} — {{ issue.message }}</li>
-                    </ul>
+                </div>
+
+                <div class="knowledge-column">
+                  <section class="panel">
+                    <div class="panel-header">
+                      <div class="panel-title">检索试查</div>
+                      <button v-if="knowledgeQueryResult" class="link-btn" type="button" @click="copyText(knowledgeQueryResult.loadedKnowledgeMarkdown || '')">复制结果</button>
+                    </div>
+                    <div class="panel-body">
+                      <form class="knowledge-query-row" @submit.prevent="runKnowledgeQuery">
+                        <input v-model="knowledgeQuery" class="field-input" placeholder="输入问题或标识符，例如 LoadUid" />
+                        <button class="btn-primary" type="submit" :disabled="knowledgeQueryBusy || !knowledgeQuery.trim()">
+                          <span v-if="knowledgeQueryBusy" class="btn-spinner" aria-hidden="true"></span>
+                          {{ knowledgeQueryBusy ? "查询中..." : "试查" }}
+                        </button>
+                      </form>
+                      <div class="knowledge-query-examples">
+                        <span class="muted">示例</span>
+                        <button
+                          v-for="example in knowledgeQueryExamples"
+                          :key="example"
+                          class="chip chip-gray knowledge-example-chip"
+                          type="button"
+                          :disabled="knowledgeQueryBusy"
+                          @click="useKnowledgeQueryExample(example)"
+                        >{{ example }}</button>
+                      </div>
+                      <p class="muted knowledge-query-hint">中文查询至少 3 个字符才会进入原文索引；更短时只返回诊断，不会命中。</p>
+                      <div v-if="knowledgeQueryResult?.diagnostics?.zeroHit" class="knowledge-result-banner warning">
+                        <span class="chip chip-orange">零命中</span>
+                        <div>
+                          <strong>这次没有找到任何内容</strong>
+                          <small>换一个更具体的标识符或更长的中文短语再试；也可能是索引尚未刷新。</small>
+                        </div>
+                      </div>
+                      <div v-if="knowledgeQueryError" class="empty-state danger">{{ knowledgeQueryError }}</div>
+                      <div v-if="knowledgeQueryResult" class="knowledge-route-result">
+                        <div class="knowledge-sync-facts">
+                          <div><span>引擎</span><strong>{{ knowledgeQueryResult.engine || "source-index" }}</strong></div>
+                          <div><span>范围</span><strong>{{ knowledgeQueryResult.scope || "project" }}</strong></div>
+                          <div><span>降级</span><strong>{{ knowledgeQueryResult.degraded ? (knowledgeQueryResult.fallbackReason || "是") : "否" }}</strong></div>
+                          <div><span>零命中</span><strong>{{ knowledgeQueryResult.diagnostics?.zeroHit ? "是" : "否" }}</strong></div>
+                          <div><span>原文/地图命中</span><strong>{{ knowledgeHitCount(knowledgeQueryResult, "raw") }} / {{ knowledgeHitCount(knowledgeQueryResult, "knowledge") }}</strong></div>
+                          <div><span>查过</span><strong>{{ knowledgeSearchedProjectIds(knowledgeQueryResult) }}</strong></div>
+                          <div><span>未查</span><strong>{{ knowledgeNotSearchedText(knowledgeQueryResult) }}</strong></div>
+                        </div>
+                        <details class="knowledge-result-details" open>
+                          <summary>命中的内容</summary>
+                          <pre class="code-block knowledge-query-output">{{ knowledgeQueryResult.loadedKnowledgeMarkdown || "(无内容)" }}</pre>
+                        </details>
+                      </div>
+                    </div>
                   </section>
-                </aside>
+
+                  <section class="panel">
+                    <div class="panel-header"><div class="panel-title">最近自动任务</div><span class="muted small">每类最多显示 5 条</span></div>
+                    <div class="panel-body knowledge-history-body">
+                      <div v-for="kind in knowledgeHistoryKinds" :key="kind" class="knowledge-history-section">
+                        <div class="knowledge-history-head">
+                          <h3>{{ knowledgeHistoryLabel(kind) }}</h3>
+                          <span class="chip chip-gray">{{ (knowledgeStatus.history[kind] || []).length }}</span>
+                        </div>
+                        <div v-if="!(knowledgeStatus.history[kind] || []).length" class="empty-inline">暂无记录</div>
+                        <div v-for="(entry, index) in knowledgeHistoryEntries(kind)" :key="`${kind}-${index}-${entry.at}`" class="knowledge-run-row knowledge-history-row">
+                          <time :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
+                          <code>{{ entry.commit ? entry.commit.slice(0, 8) : "-" }}</code>
+                          <span class="chip" :class="entry.ok ? 'chip-green' : 'chip-red'">{{ entry.ok ? "成功" : "失败" }}</span>
+                          <span class="knowledge-history-text" :title="entry.summary || ''">{{ entry.summary || "-" }}</span>
+                          <small v-if="!entry.ok" class="knowledge-history-reason">{{ entry.reason }}</small>
+                        </div>
+                        <button
+                          v-if="(knowledgeStatus.history[kind] || []).length > 5"
+                          class="link-btn knowledge-history-toggle"
+                          type="button"
+                          @click="toggleKnowledgeHistory(kind)"
+                        >{{ knowledgeHistoryExpanded[kind] ? "收起" : `显示全部 ${(knowledgeStatus.history[kind] || []).length} 条` }}</button>
+                      </div>
+                    </div>
+                  </section>
+                </div>
               </div>
             </div>
           </section>
-
-          <section v-else-if="activePage === 'project-agents' || activePage === 'project-rules' || activePage === 'project-skills'" class="page active">
+<section v-else-if="activePage === 'project-agents' || activePage === 'project-rules' || activePage === 'project-skills'" class="page active">
             <div class="page-description">Project Config Set 中的项目副本。卡片保持模板库样式，版本、hash 和同步操作放在详情抽屉里。</div>
             <div class="asset-grid">
               <article v-for="copy in currentProjectResourceCopies" :key="copy.id" class="asset-card project-copy" :class="[copy.kind, projectCopyModelClass(copy)]">

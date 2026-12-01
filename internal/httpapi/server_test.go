@@ -746,24 +746,19 @@ func writeHTTPTestFile(t *testing.T, root string, relative string, content strin
 
 func TestProjectKnowledgeRetrieveEndpoint(t *testing.T) {
 	root := t.TempDir()
-	writeHTTPTestFile(t, root, "KnowledgeBase/index.md", httpOKFDoc("Index", "Root", "KnowledgeBase/index.md", "# Root\n\n[Project routing](./project/routing.md)"))
-	writeHTTPTestFile(t, root, "KnowledgeBase/project/routing.md", httpOKFDoc("Routing", "Project Routing", "KnowledgeBase/project/routing.md", "# Routing\n\nUI tasks read `KnowledgeBase/domains/ui/routing.md`."))
-	writeHTTPTestFile(t, root, "KnowledgeBase/domains/ui/routing.md", httpOKFDoc("Routing", "UI Routing", "KnowledgeBase/domains/ui/routing.md", "# UI Routing\n\nRequired:\n- KnowledgeBase/domains/ui/coding_rules.md"))
-	writeHTTPTestFile(t, root, "KnowledgeBase/domains/ui/coding_rules.md", httpOKFDoc("CodingRules", "UI Coding Rules", "KnowledgeBase/domains/ui/coding_rules.md", "# Coding\n\n## ViewModel\n\n弹窗 UI 使用 ViewModel 管理状态。"))
+	writeHTTPTestFile(t, root, "docs/ui-routing.md", "# UI Routing\n\nPopup UI uses PopupViewModelDialogState to manage state.\n")
+	if err := knowledgesync.SaveProfile(root, knowledgesync.DefaultProfile()); err != nil {
+		t.Fatal(err)
+	}
 	store := catalog.NewStoreFromData(catalog.BootstrapData{Projects: []catalog.Project{{ID: "sample", Name: "sample", Path: root}}}, nil, nil)
 	server := NewServerWithStore(store)
 
-	response := requestJSON(t, server, http.MethodGet, "/api/projects/sample/knowledge/retrieve?q=UI&mode=routing&maxTokens=1000", "")
+	response := requestJSON(t, server, http.MethodGet, "/api/projects/sample/knowledge/retrieve?q=PopupViewModelDialogState&mode=context&maxTokens=1000", "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected retrieve status 200, got %d body=%s", response.Code, response.Body.String())
 	}
 	var body struct {
-		MatchedDomain string `json:"matchedDomain"`
-		Required      []struct {
-			Path    string   `json:"path"`
-			Snippet string   `json:"snippet"`
-			Reasons []string `json:"reasons"`
-		} `json:"required"`
+		Engine      string `json:"engine"`
 		TokenBudget struct {
 			MaxTokens  int `json:"maxTokens"`
 			UsedTokens int `json:"usedTokens"`
@@ -771,11 +766,12 @@ func TestProjectKnowledgeRetrieveEndpoint(t *testing.T) {
 		LoadedKnowledgeMarkdown string `json:"loadedKnowledgeMarkdown"`
 	}
 	decodeJSON(t, response, &body)
-	if body.MatchedDomain != "ui" || len(body.Required) == 0 || body.TokenBudget.UsedTokens > body.TokenBudget.MaxTokens || !strings.Contains(body.LoadedKnowledgeMarkdown, "Loaded Knowledge") {
+	if body.Engine != "source-index" || body.TokenBudget.UsedTokens <= 0 || body.TokenBudget.UsedTokens > body.TokenBudget.MaxTokens ||
+		!strings.Contains(body.LoadedKnowledgeMarkdown, "docs/ui-routing.md:") ||
+		!strings.Contains(body.LoadedKnowledgeMarkdown, "PopupViewModelDialogState") {
 		t.Fatalf("unexpected retrieve response: %#v", body)
 	}
 }
-
 func TestProjectGroupEndpointsAndImportMembership(t *testing.T) {
 	root := t.TempDir()
 	store := catalog.NewStoreFromData(catalog.BootstrapData{
@@ -899,8 +895,8 @@ func TestInfrastructureEndpoint(t *testing.T) {
 	}
 	getJSON(t, server, "/api/infrastructure", &items)
 
-	if len(items) != 4 {
-		t.Fatalf("expected exactly 4 infrastructure items, got %#v", items)
+	if len(items) != 3 {
+		t.Fatalf("expected exactly 3 infrastructure items, got %#v", items)
 	}
 	if items[0].ID != "rtk" || items[0].GitHubURL != "https://github.com/rtk-ai/rtk" {
 		t.Fatalf("expected first infrastructure item to be RTK with GitHub URL, got %#v", items[0])
@@ -908,11 +904,8 @@ func TestInfrastructureEndpoint(t *testing.T) {
 	if items[1].ID != "codegraph" || items[1].GitHubURL != "https://github.com/colbymchenry/codegraph" {
 		t.Fatalf("expected second infrastructure item to be Codegraph with GitHub URL, got %#v", items[1])
 	}
-	if items[2].ID != "openwiki" || items[2].InstallCommand != "npm install --global openwiki@0.2.0" {
+	if items[2].ID != "openwiki" || items[2].InstallCommand != "npm install --global openwiki@0.3.3" {
 		t.Fatalf("expected pinned OpenWiki infrastructure metadata, got %#v", items[2])
-	}
-	if items[3].ID != "gbrain" || items[3].InstallCommand != "bun install --global github:garrytan/gbrain#f72de97943eb9dc1292a80f85d19db7e311855dc" {
-		t.Fatalf("expected pinned GBrain infrastructure metadata, got %#v", items[3])
 	}
 	for _, item := range items {
 		if item.Name == "" || item.Kind == "" || item.Status == "" || item.InstallCommand == "" || len(item.CommonCommands) == 0 {
@@ -1685,34 +1678,40 @@ func TestUserSkillEndpointsInstallAndUninstall(t *testing.T) {
 	}
 }
 
-func TestProjectCodeGraphEnsureRejectsGraphifyProvider(t *testing.T) {
+func TestCodeGraphEnsureAllowsGraphifyProjects(t *testing.T) {
 	root := t.TempDir()
 	store := catalog.NewStore()
 	project, err := store.ImportProject(catalog.ProjectInput{Name: "graphify-project", Path: root})
 	if err != nil {
 		t.Fatalf("import project: %v", err)
 	}
-	profile := knowledgesync.DefaultProfile()
-	profile.CodeGraph.Provider = "graphify"
-	if err := knowledgesync.SaveProfile(root, profile); err != nil {
+	if err := knowledgesync.SaveProfile(root, knowledgesync.DefaultProfile()); err != nil {
 		t.Fatalf("save profile: %v", err)
 	}
 	var calls []string
 	infrastructure := catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{
 		Runner: catalog.InfrastructureCommandRunnerFunc(func(name string, args ...string) (string, error) {
-			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+			call := strings.Join(append([]string{name}, args...), " ")
+			calls = append(calls, call)
+			if strings.Join(args, " ") == "status "+root+" --json" {
+				status, _ := json.Marshal(map[string]any{"initialized": true, "projectPath": root, "indexPath": ".codegraph"})
+				return string(status), nil
+			}
 			return "", nil
 		}),
 	})
 	server := newServer(store, infrastructure, codexrouter.NewService(codexrouter.DefaultConfig()))
 	response := requestJSON(t, server, http.MethodPost, "/api/projects/"+project.ID+"/codegraph/ensure", "")
-	if response.Code == http.StatusOK {
-		t.Fatalf("expected graphify project to reject CodeGraph ensure: %s", response.Body.String())
+	if response.Code != http.StatusOK {
+		t.Fatalf("graphify project must allow CodeGraph ensure: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), "使用 Graphify") {
-		t.Fatalf("expected a clear Graphify message, got %s", response.Body.String())
+	foundSync := false
+	for _, call := range calls {
+		if strings.HasPrefix(call, "codegraph sync ") {
+			foundSync = true
+		}
 	}
-	if len(calls) != 0 {
-		t.Fatalf("CodeGraph commands must not run for a graphify project: %#v", calls)
+	if !foundSync {
+		t.Fatalf("CodeGraph sync did not run for a graphify project: %#v", calls)
 	}
 }

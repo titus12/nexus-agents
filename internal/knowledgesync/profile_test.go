@@ -8,7 +8,48 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"nexus-agents/internal/knowledgemap"
 )
+
+func TestProfileLanguageDefaultsToChinese(t *testing.T) {
+	data, err := SerializeProfile(DefaultProfile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutLanguage := strings.Replace(string(data), "language: zh-CN\n", "language: \"\"\n", 1)
+	if withoutLanguage == string(data) {
+		t.Fatalf("serialized profile has no language line:\n%s", data)
+	}
+	parsed, err := ParseProfile([]byte(withoutLanguage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Knowledge.Language != knowledgemap.DefaultLanguage {
+		t.Fatalf("language = %q, want %q", parsed.Knowledge.Language, knowledgemap.DefaultLanguage)
+	}
+}
+
+func TestMapLanguageUsesProfileAndDefaultsToChinese(t *testing.T) {
+	root := t.TempDir()
+	if got := MapLanguage(root); got != knowledgemap.DefaultLanguage {
+		t.Fatalf("missing profile language = %q", got)
+	}
+	if err := SaveProfile(root, DefaultProfile()); err != nil {
+		t.Fatal(err)
+	}
+	if got := MapLanguage(root); got != knowledgemap.DefaultLanguage {
+		t.Fatalf("default profile language = %q", got)
+	}
+	profile := DefaultProfile()
+	profile.Knowledge.Language = "en-US"
+	if err := SaveProfile(root, profile); err != nil {
+		t.Fatal(err)
+	}
+	if got := MapLanguage(root); got != "en-US" {
+		t.Fatalf("configured language = %q", got)
+	}
+}
 
 func TestProfileRoundTripAndSafetyRules(t *testing.T) {
 	profile := DefaultProfile()
@@ -30,10 +71,8 @@ func TestProfileRoundTripAndSafetyRules(t *testing.T) {
 	if len(EffectiveRules(parsed)) <= len(parsed.Scan.Rules) {
 		t.Fatal("hard safety rules were not appended")
 	}
-	if parsed.KnowledgeGraph.Provider != TestedKnowledgeGraphProvider ||
-		parsed.KnowledgeGraph.Version != TestedGBrainVersion ||
-		parsed.KnowledgeGraph.Engine != "pglite" {
-		t.Fatalf("knowledge graph settings = %#v", parsed.KnowledgeGraph)
+	if parsed.Migration.Version != 0 || parsed.Scan.Limits.MaxFilesPerUpdate != DefaultMaxFilesPerUpdate {
+		t.Fatalf("profile defaults = %#v", parsed)
 	}
 	if !IsHardExcluded("services/auth/.env.production") || !IsHardExcluded("web/node_modules/vue/index.js") {
 		t.Fatal("expected sensitive and dependency paths to be hard excluded")
@@ -53,16 +92,7 @@ func TestProfileRejectsUnsafePathsAndModes(t *testing.T) {
 	if _, err := SerializeProfile(profile); err == nil {
 		t.Fatal("automatic update mode should be rejected")
 	}
-	profile = DefaultProfile()
-	profile.KnowledgeGraph.Transport = "http"
-	if _, err := SerializeProfile(profile); err == nil {
-		t.Fatal("HTTP transport should be rejected in the local PGLite release")
-	}
-	profile = DefaultProfile()
-	profile.KnowledgeGraph.Version = "latest"
-	if _, err := SerializeProfile(profile); err == nil {
-		t.Fatal("an unpinned GBrain version should be rejected")
-	}
+
 }
 
 func TestLoadAndSaveProfile(t *testing.T) {
@@ -71,7 +101,7 @@ func TestLoadAndSaveProfile(t *testing.T) {
 		t.Fatalf("missing profile error = %v", err)
 	}
 	profile := DefaultProfile()
-	profile.Ownership.Owners = []string{"team-b", "team-a", "team-a"}
+	profile.Migration.Version = 1
 	if err := SaveProfile(root, profile); err != nil {
 		t.Fatal(err)
 	}
@@ -79,15 +109,15 @@ func TestLoadAndSaveProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "team-a") {
-		t.Fatalf("saved profile missing owner:\n%s", data)
+	if !strings.Contains(string(data), "version: 1") {
+		t.Fatalf("saved profile missing migration marker:\n%s", data)
 	}
 	loaded, err := LoadProfile(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Ownership.Owners) != 2 || loaded.Ownership.Owners[0] != "team-a" {
-		t.Fatalf("owners = %#v", loaded.Ownership.Owners)
+	if loaded.Migration.Version != 1 {
+		t.Fatalf("migration version = %d", loaded.Migration.Version)
 	}
 }
 
@@ -104,8 +134,8 @@ func TestRepositoryKnowledgeProfilesMatchCurrentSchema(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", relative, err)
 		}
-		if !profile.KnowledgeGraph.Enabled || profile.KnowledgeGraph.Version != TestedGBrainVersion {
-			t.Fatalf("knowledge graph settings in %s = %#v", relative, profile.KnowledgeGraph)
+		if profile.Scan.Limits.MaxFileSizeKB <= 0 || profile.Scan.Source != "git-tracked" {
+			t.Fatalf("scan settings in %s = %#v", relative, profile.Scan)
 		}
 	}
 }
@@ -210,83 +240,5 @@ func TestProfileWarningsDetectsConflictsAndShadowing(t *testing.T) {
 	}
 	if conflicts != 1 || shadows != 1 {
 		t.Fatalf("warnings = %#v", warnings)
-	}
-}
-
-func TestProfileProviderExclusive(t *testing.T) {
-	cases := []struct {
-		name     string
-		provider string
-		wantErr  string
-	}{
-		{name: "both-tools", provider: "codegraph,graphify", wantErr: "只能选一种"},
-		{name: "unknown-tool", provider: "bogus", wantErr: "provider"},
-		{name: "graphify", provider: "graphify"},
-		{name: "codegraph", provider: "codegraph"},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			profile := DefaultProfile()
-			profile.CodeGraph.Provider = testCase.provider
-			err := ValidateProfile(profile)
-			if testCase.wantErr == "" {
-				if err != nil {
-					t.Fatalf("expected provider %q to pass validation: %v", testCase.provider, err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
-				t.Fatalf("expected error containing %q, got %v", testCase.wantErr, err)
-			}
-
-			root := t.TempDir()
-			saveErr := SaveProfile(root, profile)
-			_, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(ProfileRelativePath)))
-			if testCase.wantErr == "" {
-				if saveErr != nil || statErr != nil {
-					t.Fatalf("valid profile was not saved: save=%v stat=%v", saveErr, statErr)
-				}
-			} else if saveErr == nil {
-				t.Fatalf("invalid profile %q was saved", testCase.provider)
-			} else if !os.IsNotExist(statErr) {
-				t.Fatalf("invalid profile wrote Setting.yaml: stat=%v", statErr)
-			}
-		})
-	}
-}
-
-func TestProfileProviderDefaultsToCodeGraphWithoutRewritingLegacyFile(t *testing.T) {
-	data, err := SerializeProfile(DefaultProfile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]interface{}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	codeGraph := raw["codeGraph"].(map[string]interface{})
-	delete(codeGraph, "provider")
-	stripped, err := yaml.Marshal(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile, err := ParseProfile(stripped)
-	if err != nil {
-		t.Fatalf("legacy profile without provider must load: %v", err)
-	}
-	if profile.CodeGraph.Provider != "" {
-		t.Fatalf("legacy provider must stay unset in memory, got %q", profile.CodeGraph.Provider)
-	}
-	if !profile.UsesCodeGraph() || profile.UsesGraphify() {
-		t.Fatalf("unset provider must behave as codegraph: %#v", profile.CodeGraph)
-	}
-	roundTrip, err := SerializeProfile(profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var roundTripRaw map[string]interface{}
-	if err := yaml.Unmarshal(roundTrip, &roundTripRaw); err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := roundTripRaw["codeGraph"].(map[string]interface{})["provider"]; exists {
-		t.Fatalf("legacy profile gained a provider on save:\n%s", roundTrip)
 	}
 }

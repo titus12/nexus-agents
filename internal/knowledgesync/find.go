@@ -1,17 +1,17 @@
 package knowledgesync
 
 import (
-	"errors"
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"nexus-agents/internal/knowledgebase"
-	"nexus-agents/internal/knowledgegraph"
+	"nexus-agents/internal/knowledgemap"
+	"nexus-agents/internal/retrieval"
 	"nexus-agents/internal/sourceindex"
 )
 
@@ -25,7 +25,6 @@ type FindOptions struct {
 	Mode      string
 	Limit     int
 	MaxTokens int
-	Engine    string
 	Scope     string
 	Reason    string
 }
@@ -36,30 +35,32 @@ type projectFindContext struct {
 	profileExists bool
 	// profileErr is the LoadProfile failure; it stays the legacy fallbackReason when GBrain is skipped.
 	profileErr error
-	raw           sourceindex.State
-	rawHits       []sourceindex.Hit
-	termsUsed     int
+	raw        sourceindex.State
+	rawHits    []sourceindex.Hit
+	termsUsed  int
+	domains    []knowledgemap.Domain
+	mapErr     error
 }
 
 type knowledgeOutcome struct {
-	states map[string]knowledgebase.KnowledgeBaseState
+	states map[string]retrieval.KnowledgeBaseState
 	hits   map[string]int
 }
 
 func newKnowledgeOutcome(projects []ProjectRequest) *knowledgeOutcome {
 	outcome := &knowledgeOutcome{
-		states: make(map[string]knowledgebase.KnowledgeBaseState, len(projects)),
+		states: make(map[string]retrieval.KnowledgeBaseState, len(projects)),
 		hits:   make(map[string]int, len(projects)),
 	}
 	for _, project := range projects {
-		outcome.states[project.ProjectID] = knowledgebase.KnowledgeBaseState{Engine: "fts5"}
+		outcome.states[project.ProjectID] = retrieval.KnowledgeBaseState{Engine: "map"}
 	}
 	return outcome
 }
 
 func (o *knowledgeOutcome) setAll(engine string, degraded bool, reason string) {
 	for projectID := range o.states {
-		o.states[projectID] = knowledgebase.KnowledgeBaseState{Engine: engine, Degraded: degraded, Reason: reason}
+		o.states[projectID] = retrieval.KnowledgeBaseState{Engine: engine, Degraded: degraded, Reason: reason}
 	}
 }
 
@@ -68,7 +69,7 @@ func (o *knowledgeOutcome) setDefaultDegraded(reason string) {
 		if state.Degraded || state.Reason != "" {
 			continue
 		}
-		o.states[projectID] = knowledgebase.KnowledgeBaseState{Engine: state.Engine, Degraded: true, Reason: reason}
+		o.states[projectID] = retrieval.KnowledgeBaseState{Engine: state.Engine, Degraded: true, Reason: reason}
 	}
 }
 
@@ -78,159 +79,89 @@ func (s *Service) FindKnowledge(
 	projects []ProjectRequest,
 	query string,
 	options FindOptions,
-) (knowledgebase.RetrievalResult, error) {
+) (retrieval.RetrievalResult, error) {
 	if err := validateProjectRequest(primary); err != nil {
-		return knowledgebase.RetrievalResult{}, err
+		return retrieval.RetrievalResult{}, err
 	}
 	query = strings.TrimSpace(query)
 	if query == "" {
-		return knowledgebase.RetrievalResult{}, fmt.Errorf("knowledge query is empty")
+		return retrieval.RetrievalResult{}, fmt.Errorf("knowledge query is empty")
 	}
 	projects = normalizeFindProjects(primary, projects)
 
 	maxTokens := options.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = knowledgebase.DefaultRetrieveMaxTokens
+		maxTokens = retrieval.DefaultRetrieveMaxTokens
+	}
+	mode := strings.ToLower(strings.TrimSpace(options.Mode))
+	if mode == "" {
+		mode = "routing"
 	}
 
 	contexts := loadFindContexts(projects)
 	s.collectRawHits(ctx, contexts, query)
-	rawSection, rawUsedTokens := buildRawHitSection(contexts, rawBudget(maxTokens))
-	knowledgeMaxTokens := maxTokens - rawUsedTokens
-	if knowledgeMaxTokens < 1 {
-		knowledgeMaxTokens = 1
+	mapSection, mapUsedTokens, mapHits := buildMapHitSection(contexts, query)
+	rawBudgetTokens := rawBudget(maxTokens - mapUsedTokens)
+	if rawBudgetTokens < 1 {
+		rawBudgetTokens = 1
 	}
+	rawSection, rawUsedTokens := buildRawHitSection(contexts, rawBudgetTokens)
 
-	baseline, err := knowledgebase.Retrieve(primary.ProjectRoot, query, knowledgebase.RetrieveOptions{
-		Mode: options.Mode, Limit: options.Limit, MaxTokens: knowledgeMaxTokens,
-	})
-	if err != nil {
-		return knowledgebase.RetrievalResult{}, err
+	result := retrieval.RetrievalResult{
+		Query:                   query,
+		Mode:                    mode,
+		Engine:                  "source-index",
+		Scope:                   defaultFindScope(options.Scope, len(projects)),
+		ProjectIDs:              findProjectIDs(projects),
+		Terms:                   []string{},
+		Required:                []retrieval.KnowledgeContextItem{},
+		Optional:                []retrieval.KnowledgeContextItem{},
+		Related:                 []retrieval.KnowledgeContextItem{},
+		MissingFiles:            []string{},
+		Omitted:                 []retrieval.KnowledgeOmittedItem{},
+		RoutingDocuments:        []string{},
+		LoadedKnowledgeMarkdown: "",
+		TokenBudget:             retrieval.TokenBudget{MaxTokens: maxTokens},
+		QueryRewrite:            retrieval.QueryRewriteResult{OriginalQuery: query},
+		Reason:                  "Source-index retrieval completed.",
 	}
-	baseline.Scope = defaultFindScope(options.Scope, len(projects))
-	baseline.ProjectIDs = findProjectIDs(projects)
 
 	outcome := newKnowledgeOutcome(projects)
-	outcome.hits[primary.ProjectID] = len(baseline.Required) + len(baseline.Optional) + len(baseline.Related)
-	markMissingProfiles(outcome, contexts)
-
-	engine := strings.ToLower(strings.TrimSpace(options.Engine))
-	if engine == "fts5" {
-		baseline.Engine = "fts5"
-		outcome.setAll("fts5", false, "")
-		outcome.states[primary.ProjectID] = knowledgebase.KnowledgeBaseState{Engine: "fts5"}
-		markMissingProfiles(outcome, contexts)
-		return finishFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options), nil
-	}
-
-	coordinator, ok := s.knowledgeGraph.(knowledgegraph.SearchCoordinator)
-	if !ok {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, knowledgegraph.ErrProviderDisabled), nil
-	}
-	primaryContext := contexts[0]
-	if primaryContext.profileErr != nil {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, primaryContext.profileErr), nil
-	}
-	if !primaryContext.profile.KnowledgeGraph.Enabled {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, knowledgegraph.ErrProviderDisabled), nil
-	}
-
-	sourceIDs := make([]string, 0, len(projects))
-	searchProjects := make([]ProjectRequest, 0, len(projects))
-	for _, context := range contexts {
-		if context.profileErr != nil {
-			if errors.Is(context.profileErr, ErrProfileNotFound) {
-				continue
+	for index := range contexts {
+		context := &contexts[index]
+		outcome.hits[context.project.ProjectID] = mapHits[context.project.ProjectID]
+		state := retrieval.KnowledgeBaseState{Engine: "map"}
+		if !context.profileExists {
+			state = retrieval.KnowledgeBaseState{Engine: "map", Degraded: true, Reason: ErrProfileNotFound.Error()}
+			if context.project.ProjectID == primary.ProjectID {
+				result.Degraded = true
+				result.FallbackReason = ErrProfileNotFound.Error()
 			}
-			return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, context.profileErr), nil
+		} else if context.mapErr != nil || len(context.domains) == 0 {
+			state.Reason = "map not generated"
 		}
-		if !context.profile.KnowledgeGraph.Enabled {
-			continue
-		}
-		sourceIDs = append(sourceIDs, graphSourceID(context.profile, context.project.ProjectID))
-		searchProjects = append(searchProjects, context.project)
-	}
-	sourceIDs = uniqueSorted(sourceIDs)
-	if len(sourceIDs) == 0 {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options,
-			fmt.Errorf("no GBrain sources are enabled for the project scope")), nil
-	}
-	normalizedQuery := normalizedGraphSearchQuery(baseline)
-	limit := options.Limit
-	if limit <= 0 {
-		limit = primaryContext.profile.KnowledgeGraph.Query.MaxResults
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	timeout := time.Duration(primaryContext.profile.KnowledgeGraph.Query.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	searchContext, cancel := context.WithTimeout(ctx, timeout)
-	searchResult, searchErr := coordinator.Search(searchContext, knowledgegraph.GraphSearchQuery{
-		Query: normalizedQuery, SourceIDs: sourceIDs, Limit: limit,
-	})
-	cancel()
-	if searchErr != nil {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, searchErr), nil
-	}
-	documents, err := coordinator.LoadSearchDocuments(findProjectIDs(searchProjects), searchResult.Hits)
-	if err != nil {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, err), nil
-	}
-	if len(documents) == 0 {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options,
-			fmt.Errorf("GBrain returned no loadable approved documents")), nil
+		outcome.states[context.project.ProjectID] = state
 	}
 
-	contextDocuments := make([]knowledgebase.ContextPackDocument, 0, len(documents))
-	for _, document := range documents {
-		contextDocuments = append(contextDocuments, knowledgebase.ContextPackDocument{
-			KnowledgeSource: knowledgebase.KnowledgeSource{
-				ProjectID: document.ProjectID, SourceID: document.SourceID,
-				Path: document.CanonicalPath, Title: document.Title,
-				Revision: document.Revision, Score: document.Score, Snippet: document.Snippet,
-			},
-			Content: document.Content,
-		})
-	}
-	contextPack, sources, required, omitted, budget := knowledgebase.BuildContextPack(contextDocuments, knowledgeMaxTokens)
-	if len(sources) == 0 {
-		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options,
-			fmt.Errorf("GBrain results exceeded the context budget")), nil
-	}
-	baseline.Engine = "gbrain"
-	baseline.NormalizedQuery = normalizedQuery
-	baseline.Sources = sources
-	baseline.Required = required
-	baseline.Optional = []knowledgebase.KnowledgeContextItem{}
-	baseline.Related = []knowledgebase.KnowledgeContextItem{}
-	baseline.Omitted = omitted
-	baseline.LoadedKnowledgeMarkdown = contextPack
-	baseline.TokenBudget = budget
-	baseline.MatchedDomain = findMatchedDomain(sources, baseline.MatchedDomain)
-	baseline.Reason = fmt.Sprintf("GBrain matched %d approved knowledge documents across %d project sources.", len(sources), len(sourceIDs))
-	baseline.Degraded = false
-	baseline.FallbackReason = ""
-	outcome.setAll("gbrain", false, "")
-	markMissingProfiles(outcome, contexts)
-	for _, source := range sources {
-		outcome.hits[source.ProjectID]++
-	}
-	log.Printf("[knowledge-find] project=%s engine=gbrain scope=%s projects=%d sources=%d query=%q normalized_query=%q documents=%d tokens=%d/%d",
-		primary.ProjectID, baseline.Scope, len(projects), len(sourceIDs), query, normalizedQuery,
-		len(sources), budget.UsedTokens, budget.MaxTokens)
-	return finishFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options), nil
+	log.Printf("[knowledge-find] engine=source-index scope=%s projects=%d raw_hits=%d query=%q",
+		result.Scope, len(projects), countRawHits(contexts), query)
+	return finishFindResult(result, contexts, outcome, mapSection, mapUsedTokens, rawSection, rawUsedTokens, maxTokens, options), nil
 }
 
+func countRawHits(contexts []projectFindContext) int {
+	total := 0
+	for _, context := range contexts {
+		total += len(context.rawHits)
+	}
+	return total
+}
 func markMissingProfiles(outcome *knowledgeOutcome, contexts []projectFindContext) {
 	for _, context := range contexts {
 		if context.profileExists {
 			continue
 		}
-		outcome.states[context.project.ProjectID] = knowledgebase.KnowledgeBaseState{
-			Engine: "fts5", Degraded: true, Reason: ErrProfileNotFound.Error(),
+		outcome.states[context.project.ProjectID] = retrieval.KnowledgeBaseState{
+			Engine: "map", Degraded: true, Reason: ErrProfileNotFound.Error(),
 		}
 	}
 }
@@ -243,6 +174,7 @@ func loadFindContexts(projects []ProjectRequest) []projectFindContext {
 		if err == nil {
 			context.profile = profile
 			context.profileExists = true
+			context.domains, context.mapErr = knowledgemap.Load(project.ProjectRoot)
 		} else {
 			context.profileErr = err
 		}
@@ -318,7 +250,7 @@ func buildRawHitSection(contexts []projectFindContext, budget int) (string, int)
 		return refs[left].hit.StartLine < refs[right].hit.StartLine
 	})
 	lines := []string{"## 原文命中"}
-	used := knowledgebase.EstimateTokens(lines[0])
+	used := estimateTokens(lines[0])
 	included := 0
 	omitted := 0
 	for _, ref := range refs {
@@ -327,7 +259,7 @@ func buildRawHitSection(contexts []projectFindContext, budget int) (string, int)
 			location = ref.projectID + " · " + location
 		}
 		block := "### " + location + "\n\n" + strings.TrimSpace(ref.hit.Text)
-		tokens := knowledgebase.EstimateTokens(block)
+		tokens := estimateTokens(block)
 		if used+tokens > budget {
 			omitted++
 			continue
@@ -338,7 +270,7 @@ func buildRawHitSection(contexts []projectFindContext, budget int) (string, int)
 	}
 	if included == 0 && omitted > 0 {
 		note := fmt.Sprintf("（原文命中超出 token 上限，已省略 %d 条。）", omitted)
-		return "## 原文命中\n\n" + note, knowledgebase.EstimateTokens("## 原文命中") + knowledgebase.EstimateTokens(note)
+		return "## 原文命中\n\n" + note, estimateTokens("## 原文命中") + estimateTokens(note)
 	}
 	if included == 0 {
 		return "", 0
@@ -346,9 +278,84 @@ func buildRawHitSection(contexts []projectFindContext, budget int) (string, int)
 	if omitted > 0 {
 		note := fmt.Sprintf("（原文命中超出 token 上限，已省略 %d 条。）", omitted)
 		lines = append(lines, "", note)
-		used += knowledgebase.EstimateTokens(note)
+		used += estimateTokens(note)
 	}
 	return strings.Join(lines, "\n"), used
+}
+
+func buildMapHitSection(contexts []projectFindContext, query string) (string, int, map[string]int) {
+	counts := map[string]int{}
+	const maxMapHits = 5
+	type renderedHit struct {
+		projectID string
+		domain    string
+		entry     knowledgemap.Entry
+		targets   []knowledgemap.Target
+	}
+	var rendered []renderedHit
+	for index := range contexts {
+		context := &contexts[index]
+		if len(context.domains) == 0 {
+			continue
+		}
+		for _, hit := range knowledgemap.Search(context.domains, query, maxMapHits) {
+			if len(rendered) >= maxMapHits {
+				break
+			}
+			validTargets := make([]knowledgemap.Target, 0, len(hit.Entry.Targets))
+			for _, target := range hit.Entry.Targets {
+				targetPath := filepath.Join(context.project.ProjectRoot, filepath.FromSlash(target.Path))
+				if _, err := os.Stat(targetPath); err != nil {
+					continue
+				}
+				validTargets = append(validTargets, target)
+			}
+			rendered = append(rendered, renderedHit{
+				projectID: context.project.ProjectID,
+				domain:    hit.Domain,
+				entry:     hit.Entry,
+				targets:   validTargets,
+			})
+		}
+	}
+	if len(rendered) == 0 {
+		return "", 0, counts
+	}
+	lines := []string{"## 地图命中"}
+	used := estimateTokens(lines[0])
+	for _, hit := range rendered {
+		title := strings.TrimSpace(hit.entry.Title)
+		if title == "" {
+			title = hit.entry.ID
+		}
+		if len(contexts) > 1 {
+			title = hit.projectID + " · " + title
+		}
+		labels := make([]string, 0, 2)
+		if hit.entry.Status != knowledgemap.StatusFresh {
+			labels = append(labels, "（可能过期：目标文件已变化，等待重写）")
+		}
+		if len(hit.targets) < len(hit.entry.Targets) {
+			labels = append(labels, "（部分入口已失效）")
+		}
+		block := []string{"### " + title + strings.Join(labels, "")}
+		for _, target := range hit.targets {
+			location := filepath.ToSlash(target.Path)
+			if symbol := strings.TrimSpace(target.Symbol); symbol != "" {
+				location += "::" + symbol
+			}
+			line := "- `" + location + "`"
+			if purpose := strings.TrimSpace(target.Purpose); purpose != "" {
+				line += " - " + purpose
+			}
+			block = append(block, line)
+		}
+		blockText := strings.Join(block, "\n")
+		lines = append(lines, "", blockText)
+		used += estimateTokens(blockText)
+		counts[hit.projectID]++
+	}
+	return strings.Join(lines, "\n"), used, counts
 }
 
 func rawIndexNotice(contexts []projectFindContext, rawSection string, knowledgeHits int) string {
@@ -385,51 +392,31 @@ func rawIndexNotice(contexts []projectFindContext, rawSection string, knowledgeH
 }
 
 func finishFindResult(
-	result knowledgebase.RetrievalResult,
+	result retrieval.RetrievalResult,
 	contexts []projectFindContext,
 	outcome *knowledgeOutcome,
+	mapSection string,
+	mapUsedTokens int,
 	rawSection string,
 	rawUsedTokens int,
 	maxTokens int,
 	options FindOptions,
-) knowledgebase.RetrievalResult {
-	return finishFindResultWithDiagnostics(result, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, nil)
-}
-
-func finishDegradedFindResult(
-	result knowledgebase.RetrievalResult,
-	contexts []projectFindContext,
-	outcome *knowledgeOutcome,
-	rawSection string,
-	rawUsedTokens int,
-	maxTokens int,
-	options FindOptions,
-	reason error,
-) knowledgebase.RetrievalResult {
-	result.Engine = "fts5"
-	result.Degraded = true
-	if reason != nil {
-		result.FallbackReason = reason.Error()
-	}
-	result.Reason = "GBrain retrieval was unavailable; Nexus returned the project-local FTS5 fallback. " + result.Reason
-	outcome.setDefaultDegraded(result.FallbackReason)
-	if result.FallbackReason == "" {
-		outcome.setDefaultDegraded("GBrain retrieval was unavailable")
-	}
-	log.Printf("[knowledge-find] engine=fts5 status=degraded query=%q reason=%q", result.Query, result.FallbackReason)
-	return finishFindResultWithDiagnostics(result, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, nil)
+) retrieval.RetrievalResult {
+	return finishFindResultWithDiagnostics(result, contexts, outcome, mapSection, mapUsedTokens, rawSection, rawUsedTokens, maxTokens, options, nil)
 }
 
 func finishFindResultWithDiagnostics(
-	result knowledgebase.RetrievalResult,
+	result retrieval.RetrievalResult,
 	contexts []projectFindContext,
 	outcome *knowledgeOutcome,
+	mapSection string,
+	mapUsedTokens int,
 	rawSection string,
 	rawUsedTokens int,
 	maxTokens int,
 	options FindOptions,
-	notSearched []knowledgebase.NotSearchedProject,
-) knowledgebase.RetrievalResult {
+	notSearched []retrieval.NotSearchedProject,
+) retrieval.RetrievalResult {
 	diagnostics := buildFindDiagnostics(contexts, outcome, options)
 	if notSearched != nil {
 		diagnostics.NotSearched = notSearched
@@ -442,15 +429,18 @@ func finishFindResultWithDiagnostics(
 	}
 	notice := rawIndexNotice(contexts, rawSection, knowledgeHits)
 	markdown := strings.TrimRight(result.LoadedKnowledgeMarkdown, "\n")
+	if mapSection != "" {
+		markdown = markdown + "\n\n" + mapSection
+	}
 	if rawSection != "" {
 		markdown = markdown + "\n\n" + rawSection
 	} else if notice != "" {
 		markdown = markdown + "\n\n" + notice
 	}
 	result.LoadedKnowledgeMarkdown = markdown
-	result.TokenBudget = knowledgebase.TokenBudget{
+	result.TokenBudget = retrieval.TokenBudget{
 		MaxTokens:  maxTokens,
-		UsedTokens: result.TokenBudget.UsedTokens + rawUsedTokens,
+		UsedTokens: result.TokenBudget.UsedTokens + mapUsedTokens + rawUsedTokens,
 	}
 	if result.TokenBudget.UsedTokens > maxTokens {
 		result.TokenBudget.UsedTokens = maxTokens
@@ -458,7 +448,7 @@ func finishFindResultWithDiagnostics(
 	return result
 }
 
-func buildFindDiagnostics(contexts []projectFindContext, outcome *knowledgeOutcome, options FindOptions) knowledgebase.RetrievalDiagnostics {
+func buildFindDiagnostics(contexts []projectFindContext, outcome *knowledgeOutcome, options FindOptions) retrieval.RetrievalDiagnostics {
 	reason := strings.TrimSpace(options.Reason)
 	if reason == "" {
 		if len(contexts) > 1 {
@@ -467,31 +457,31 @@ func buildFindDiagnostics(contexts []projectFindContext, outcome *knowledgeOutco
 			reason = "current"
 		}
 	}
-	diagnostics := knowledgebase.RetrievalDiagnostics{
-		Searched:    make([]knowledgebase.DiagnosedProject, 0, len(contexts)),
-		NotSearched: []knowledgebase.NotSearchedProject{},
+	diagnostics := retrieval.RetrievalDiagnostics{
+		Searched:    make([]retrieval.DiagnosedProject, 0, len(contexts)),
+		NotSearched: []retrieval.NotSearchedProject{},
 		Complete:    true,
 	}
 	rawTotal, knowledgeTotal := 0, 0
 	for _, context := range contexts {
 		state := outcome.states[context.project.ProjectID]
 		if state.Engine == "" {
-			state.Engine = "fts5"
+			state.Engine = "map"
 		}
 		rawState := context.raw.Status
 		if rawState == "" {
 			rawState = sourceindex.StateBuilding
 		}
-		hitCount := knowledgebase.RetrievalHitCounts{
+		hitCount := retrieval.RetrievalHitCounts{
 			Raw:       len(context.rawHits),
 			Knowledge: outcome.hits[context.project.ProjectID],
 		}
 		rawTotal += hitCount.Raw
 		knowledgeTotal += hitCount.Knowledge
-		diagnostics.Searched = append(diagnostics.Searched, knowledgebase.DiagnosedProject{
+		diagnostics.Searched = append(diagnostics.Searched, retrieval.DiagnosedProject{
 			ProjectID: context.project.ProjectID,
 			Reason:    reason,
-			RawIndex: knowledgebase.RawIndexDiagnostic{
+			RawIndex: retrieval.RawIndexDiagnostic{
 				State: rawState, RefreshedAt: context.raw.RefreshedAt, Reason: context.raw.Reason,
 				Truncated: context.raw.Truncated,
 			},
@@ -544,7 +534,7 @@ func defaultFindScope(scope string, projectCount int) string {
 	return "project"
 }
 
-func findMatchedDomain(sources []knowledgebase.KnowledgeSource, fallback string) string {
+func findMatchedDomain(sources []retrieval.KnowledgeSource, fallback string) string {
 	counts := map[string]int{}
 	best := strings.TrimSpace(fallback)
 	bestCount := 0
@@ -562,4 +552,16 @@ func findMatchedDomain(sources []knowledgebase.KnowledgeSource, fallback string)
 		}
 	}
 	return best
+}
+
+func estimateTokens(text string) int {
+	runes := len([]rune(text))
+	if runes == 0 {
+		return 0
+	}
+	tokens := runes / 4
+	if tokens < 1 {
+		tokens = 1
+	}
+	return tokens
 }

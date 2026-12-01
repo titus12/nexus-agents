@@ -19,9 +19,9 @@ import (
 	"nexus-agents/internal/catalog"
 	"nexus-agents/internal/codexrouter"
 	"nexus-agents/internal/httpapi"
-	"nexus-agents/internal/knowledgegraph"
-	"nexus-agents/internal/knowledgegraph/gbrain"
 	"nexus-agents/internal/knowledgesync"
+	"nexus-agents/internal/migration"
+	"nexus-agents/internal/projectjobs"
 )
 
 func main() {
@@ -42,42 +42,71 @@ func main() {
 	store := catalog.NewStore()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	graphProvider := configureKnowledgeGraphProvider()
-	graphService := knowledgegraph.NewService(knowledgegraph.ServiceOptions{
-		Provider: graphProvider,
-		Logf:     log.Printf,
+	jobsDir := filepath.Join(nexusDataDir(), "projectjobs")
+	jobHistory := projectjobs.NewHistory(jobsDir)
+	watcher := projectjobs.NewWatcher(projectjobs.WatcherOptions{
+		Interval: 30 * time.Second,
+		StateDir: jobsDir,
 	})
-	go func() {
-		if err := graphService.Start(ctx); err != nil {
-			health, _ := graphProvider.Health(context.Background())
-			log.Printf("knowledge graph unavailable status=%s: %v", health.Status, err)
-			return
-		}
-		health, _ := graphProvider.Health(context.Background())
-		log.Printf(
-			"knowledge graph ready provider=%s engine=%s transport=%s pid=%d",
-			health.Provider, health.Engine, health.Transport, health.ProcessID,
-		)
-	}()
-	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := graphService.Stop(shutdownCtx); err != nil {
-			log.Printf("knowledge graph stop: %v", err)
-		}
-	}()
-	knowledgeSync := knowledgesync.NewService(knowledgesync.ServiceOptions{
-		KnowledgeGraph: graphService,
-	})
-	scheduler := &knowledgesync.Scheduler{
-		Service:  knowledgeSync,
-		Projects: scheduledCatalog{store: store},
-		Interval: time.Minute,
-	}
-	scheduler.Start(ctx)
-	defer scheduler.Stop()
+	watcher.Start(ctx)
+	defer watcher.Stop()
 
-	httpServer := &http.Server{Addr: addr, Handler: httpapi.NewServerWithStoreKnowledgeSyncAndCodexRouter(store, knowledgeSync, router)}
+	knowledgeSync := knowledgesync.NewService(knowledgesync.ServiceOptions{
+		History: jobHistory,
+		Exclusive: func(ctx context.Context, projectID string, fn func(context.Context) error) error {
+			return watcher.WithExclusive(projectID, func(exclusiveCtx context.Context) error {
+				merged, cancel := context.WithCancel(exclusiveCtx)
+				defer cancel()
+				go func() {
+					select {
+					case <-ctx.Done():
+						cancel()
+					case <-merged.Done():
+					}
+				}()
+				return fn(merged)
+			})
+		},
+		MapGenerator: newMapGenerator,
+	})
+	registerProjectJobs := func(projectID, root string) {
+		jobs := make([]projectjobs.Job, 0, 2)
+		if _, err := os.Stat(filepath.Join(root, "graphify-out", "graph.json")); err == nil {
+			jobs = append(jobs, knowledgesync.GraphRefreshJob(knowledgeSync, jobHistory))
+		}
+		if projectHasMap(root) {
+			jobs = append(jobs, newMaintainMapJob(jobHistory, knowledgeSync.RecordMaintenanceStatus))
+		}
+		if len(jobs) > 0 {
+			watcher.Register(projectjobs.ProjectRef{ID: projectID, Root: root}, jobs...)
+		}
+	}
+	migrationProjects := make([]migration.ProjectRef, 0)
+	for _, project := range store.Projects() {
+		root := strings.TrimSpace(project.LocalPath)
+		if root == "" {
+			root = strings.TrimSpace(project.Path)
+		}
+		if root == "" {
+			continue
+		}
+		migrationProjects = append(migrationProjects, migration.ProjectRef{ID: project.ID, Root: root})
+		registerProjectJobs(project.ID, root)
+	}
+	migration.RecoverInterrupted(filepath.Join(nexusDataDir(), "migration"), migrationProjects)
+
+	startMapJob := func(ctx context.Context, projectID, root string) (string, error) {
+		ref, err := knowledgeSync.RegenerateMap(ctx, knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: root})
+		if err != nil {
+			return "", err
+		}
+		return ref.JobID, nil
+	}
+	httpServer := &http.Server{Addr: addr, Handler: httpapi.NewServerWithProjectJobs(store, knowledgeSync, router, httpapi.ProjectJobHooks{
+		RegisterJobs: registerProjectJobs,
+		StartMapJob:  startMapJob,
+		History:      jobHistory,
+	})}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -90,49 +119,12 @@ func main() {
 	}
 }
 
-func configureKnowledgeGraphProvider() knowledgegraph.KnowledgeGraphProvider {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("NEXUS_KNOWLEDGE_GRAPH_ENABLED"))) {
-	case "0", "false", "no", "off":
-		log.Printf("knowledge graph runtime disabled by NEXUS_KNOWLEDGE_GRAPH_ENABLED")
-		return knowledgegraph.NoopProvider{}
+func nexusDataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ".nexus"
 	}
-
-	options := gbrain.DefaultProcessOptions()
-	options.Logf = log.Printf
-	if value := strings.TrimSpace(os.Getenv("NEXUS_GBRAIN_EXECUTABLE")); value != "" {
-		options.ExecutablePath = value
-	}
-	if value := strings.TrimSpace(os.Getenv("NEXUS_GBRAIN_HOME")); value != "" {
-		options.HomeDir = value
-		options.DatabasePath = filepath.Join(value, "brain.db")
-	}
-	if value := strings.TrimSpace(os.Getenv("NEXUS_GBRAIN_DATABASE_PATH")); value != "" {
-		options.DatabasePath = value
-	}
-	provider := gbrain.NewProvider(options)
-	return provider
-}
-
-type scheduledCatalog struct {
-	store *catalog.Store
-}
-
-func (c scheduledCatalog) KnowledgeSyncProjects() []knowledgesync.ScheduledProject {
-	if c.store == nil {
-		return nil
-	}
-	projects := c.store.Projects()
-	result := make([]knowledgesync.ScheduledProject, 0, len(projects))
-	for _, project := range projects {
-		root := strings.TrimSpace(project.LocalPath)
-		if root == "" {
-			root = strings.TrimSpace(project.Path)
-		}
-		if root != "" {
-			result = append(result, knowledgesync.ScheduledProject{ProjectID: project.ID, ProjectRoot: root})
-		}
-	}
-	return result
+	return filepath.Join(home, ".nexus")
 }
 
 func setupLogger() (func(), error) {

@@ -123,3 +123,18 @@ func scanSourceFiles(root string, options Options) ([]scannedFile, bool, error) 
 	}
 	return files, truncated, nil
 }
+
+// ScanFiles returns the same candidate file set the raw index would scan for
+// the given options. The knowledge map uses it so generation and the write
+// gate accept exactly the files retrieval can see.
+func ScanFiles(root string, options Options) ([]string, bool, error) {
+	files, truncated, err := scanSourceFiles(root, options)
+	if err != nil {
+		return nil, false, err
+	}
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.Relative)
+	}
+	return paths, truncated, nil
+}

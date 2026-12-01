@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"nexus-agents/internal/codexrouter"
-	"nexus-agents/internal/knowledgebase"
 )
 
 type BootstrapData struct {
@@ -62,18 +61,17 @@ type TemplateInput struct {
 }
 
 type Project struct {
-	ID                 string                `json:"id"`
-	Name               string                `json:"name"`
-	Path               string                `json:"path"`
-	ProjectType        string                `json:"projectType"`
-	Status             string                `json:"status"`
-	UpdatedAt          string                `json:"updatedAt"`
-	ConfigSummary      ConfigSummary         `json:"configSummary"`
-	RepoKey            string                `json:"repoKey,omitempty"`
-	LocalPath          string                `json:"localPath,omitempty"`
-	LocalConfigPath    string                `json:"localConfigPath,omitempty"`
-	LocalConfigIgnored bool                  `json:"localConfigIgnored,omitempty"`
-	KnowledgeSummary   knowledgebase.Summary `json:"knowledgeSummary"`
+	ID                 string        `json:"id"`
+	Name               string        `json:"name"`
+	Path               string        `json:"path"`
+	ProjectType        string        `json:"projectType"`
+	Status             string        `json:"status"`
+	UpdatedAt          string        `json:"updatedAt"`
+	ConfigSummary      ConfigSummary `json:"configSummary"`
+	RepoKey            string        `json:"repoKey,omitempty"`
+	LocalPath          string        `json:"localPath,omitempty"`
+	LocalConfigPath    string        `json:"localConfigPath,omitempty"`
+	LocalConfigIgnored bool          `json:"localConfigIgnored,omitempty"`
 }
 
 type ProjectInput struct {
@@ -324,16 +322,15 @@ func (s *Store) ImportProject(input ProjectInput) (Project, error) {
 		return Project{}, err
 	}
 	project := Project{
-		ID:               id,
-		Name:             name,
-		Path:             localPath,
-		ProjectType:      projectType,
-		Status:           "draft",
-		UpdatedAt:        nowStamp(),
-		ConfigSummary:    summarizeProjectCopies(copies),
-		RepoKey:          repoKey,
-		LocalPath:        localPath,
-		KnowledgeSummary: ScanProjectKnowledgeSummary(localPath),
+		ID:            id,
+		Name:          name,
+		Path:          localPath,
+		ProjectType:   projectType,
+		Status:        "draft",
+		UpdatedAt:     nowStamp(),
+		ConfigSummary: summarizeProjectCopies(copies),
+		RepoKey:       repoKey,
+		LocalPath:     localPath,
 	}
 	for index := range s.data.Projects {
 		if s.data.Projects[index].ID == id {
@@ -407,7 +404,6 @@ func (s *Store) RescanProject(projectID string) (Project, []ProjectCopy, bool, e
 	project.RepoKey = repoKey
 	project.ProjectType = normalizeStoredTemplateProjectType(project.ProjectType)
 	project.ConfigSummary = summarizeProjectCopies(copies)
-	project.KnowledgeSummary = ScanProjectKnowledgeSummary(localPath)
 	project.UpdatedAt = latestProjectConfigStamp(localPath)
 
 	s.mu.Lock()
@@ -1576,9 +1572,9 @@ func modelProxyAuth(route codexrouter.Route) string {
 
 func TemplateBootstrapData() BootstrapData {
 	library := hydrateTemplateLibraryFromFiles(TemplateLibrary{
-		Agents:    btdAgentTemplates(),
-		Rules:     btdRuleTemplates(),
-		Skills:    btdSkillTemplates(),
+		Agents: btdAgentTemplates(),
+		Rules:  btdRuleTemplates(),
+		Skills: btdSkillTemplates(),
 	})
 	return BootstrapData{
 		TemplateLibrary:   library,
@@ -1600,8 +1596,7 @@ func btdAgentTemplates() []TemplateItem {
 		updatedAt string
 	}
 
-	specs := []agentSpec{
-	}
+	specs := []agentSpec{}
 
 	items := make([]TemplateItem, 0, len(specs))
 	for _, spec := range specs {

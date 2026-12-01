@@ -9,9 +9,10 @@ const types = readFileSync(new URL("../src/types.ts", import.meta.url), "utf8");
 
 function projectResourceSection() {
   const start = app.indexOf('v-else-if="activePage === \'project-agents\'');
-  const end = app.indexOf('v-else-if="activePage === \'workflows\'', start);
+  const nextMarker = 'v-else-if="activePage === \'';
+  const end = app.indexOf(nextMarker, start + nextMarker.length);
   assert.notEqual(start, -1, "project resource section should exist");
-  assert.notEqual(end, -1, "workflow section should follow project resources");
+  assert.notEqual(end, -1, "another page section should follow project resources");
   return app.slice(start, end);
 }
 
@@ -62,7 +63,7 @@ test("template and project resource cards share card classes and keep bulky sync
 
 test("project agent rule and skill cards reuse source template footer chips", () => {
   assert.match(app, /function projectCopyFooterChips\(copy: ProjectCopy\): string\[\]\s*\{[\s\S]*const template = templateForProjectCopy\(copy\)/);
-  assert.match(app, /copy\.kind !== "workflow"[\s\S]*templateFooterChips\(template\)/);
+  assert.match(app, /if \(template\) \{\s*return templateFooterChips\(template\);/);
   assert.match(app, /return \[`local v\$\{copy\.localVersion\}`, copy\.syncMode\];/);
 });
 
@@ -111,7 +112,7 @@ test("system infrastructure page renders managed cards and curated third-party i
   assert.match(app, /v-for="candidate in availableInfrastructureItems"/);
   assert.match(app, /installSelectedInfrastructure/);
   assert.match(app, />新增基建</);
-  assert.match(app, />安装</);
+  assert.match(app, /安装所选候选/);
   assert.match(app, /infrastructure-card/);
   assert.match(styles, /\.infrastructure-card\s*\{/);
   assert.match(styles, /\.infrastructure-card\.gbrain\s*\{\s*--asset-accent:\s*#817cff;/);
@@ -131,36 +132,39 @@ test("model proxy page exposes the embedded Codex router endpoints", () => {
   assert.match(app, /requires_openai_auth = true/);
 });
 
-test("knowledge sync uses English navigation and dark, readable metadata cards", () => {
-  assert.match(app, /activeKnowledgeView === 'sync'[^>]*>Sync<\/button>/);
-  assert.doesNotMatch(app, /activeKnowledgeView === 'sync'[^>]*>同步<\/button>/);
-  assert.match(app, /knowledgeOperation === "initialize" \? "初始化中…" : "初始化 Proposal"/);
-  assert.match(app, /class="knowledge-operation-status" role="status" aria-live="polite"/);
-  assert.match(app, /run\.status === 'running' \? 'chip-running'/);
-  assert.match(styles, /--panel-soft:\s*rgba\(255,\s*255,\s*255,\s*0\.045\)/);
-  assert.match(styles, /\.knowledge-sync-facts\s*\{[^}]*repeat\(auto-fit,\s*minmax\(150px,\s*1fr\)\)/s);
-  assert.match(styles, /\.knowledge-sync-facts\s*\{[^}]*width:\s*100%/s);
-  assert.match(styles, /\.knowledge-sync-facts > div\s*\{[^}]*background:[\s\S]*var\(--bg-card\)/);
-  assert.match(styles, /\.knowledge-sync-facts strong\s*\{[^}]*color:\s*var\(--text-primary\)/s);
-  assert.match(styles, /\.chip-running\s*\{[\s\S]*animation:\s*knowledge-running-glow/);
-  assert.match(styles, /@keyframes knowledge-running-pulse/);
-  assert.match(styles, /@keyframes knowledge-running-dot-step/);
-  assert.doesNotMatch(styles, /\.knowledge-sync-facts > div\s*\{[^}]*#f8fafc/s);
+test("knowledge page exposes migration, regeneration, status and diagnostics", () => {
+  const sectionStart = app.indexOf("activePage === 'project-knowledge'");
+  const sectionEnd = app.indexOf("activePage === 'project-agents'", sectionStart);
+  assert.notEqual(sectionStart, -1, "knowledge page should exist");
+  const section = app.slice(sectionStart, sectionEnd);
+  assert.match(section, /检索状态/);
+  assert.match(section, /迁移到 graphify \+ CodeGraph/);
+  assert.match(section, /一键迁移/);
+  assert.match(section, /重新生成地图/);
+  assert.match(section, /确认取代/);
+  assert.match(section, /检索试查/);
+  assert.match(section, /最近自动任务/);
+  assert.match(section, /手写文档/);
+assert.doesNotMatch(section, /Proposal 审核/);
+  assert.doesNotMatch(section, /Knowledge Sync/);
+  assert.doesNotMatch(section, /GBrain/);
 });
 
+test("knowledge page status is loaded from the lightweight status endpoint", () => {
+  assert.match(app, /getKnowledgeStatus\(/);
+  assert.match(app, /getMigratePreflight\(/);
+  assert.match(app, /migrateProject\(/);
+  assert.match(app, /getMapReplacePreview\(/);
+  assert.match(app, /regenerateMap\(/);
+  assert.match(app, /retrieveProjectKnowledge\(/);
+});
 test("project groups compose sources without duplicating project knowledge", () => {
   assert.match(types, /export type ProjectGroup = \{[\s\S]*projectIds: string\[\]/);
   assert.match(app, /项目组由 Nexus 统一维护/);
-  assert.match(app, /只能选择 Nexus 中已经维护的项目组/);
+  assert.match(app, /已经维护的项目/);
   assert.doesNotMatch(app, /importNewGroupName/);
   assert.doesNotMatch(app, /projectNewGroupName/);
   assert.doesNotMatch(app, /knowledgeSearchScope/);
   assert.doesNotMatch(app, /knowledgeSearchGroupId/);
-  assert.match(app, /根据当前项目自动使用所属项目组/);
-  assert.match(app, /const knowledgeSearchEngine = ref<"gbrain" \| "fts5">\("gbrain"\)/);
-  assert.match(app, /<option value="gbrain">GBrain<\/option>/);
-  assert.match(app, /<option value="fts5">SQLite FTS5<\/option>/);
-  assert.doesNotMatch(app, /<option value="compare">Compare<\/option>/);
   assert.match(styles, /\.project-group-picker,/);
-  assert.match(styles, /\.knowledge-scope-select\s*\{/);
 });

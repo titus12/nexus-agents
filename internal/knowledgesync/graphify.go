@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"nexus-agents/internal/projectjobs"
 )
 
 const (
@@ -139,4 +142,93 @@ func (c *GraphifyCLI) lookup() (string, error) {
 		return c.LookPath()
 	}
 	return exec.LookPath("graphify")
+}
+
+type graphRefreshCall struct {
+	done   chan struct{}
+	status GraphStatus
+	err    error
+}
+
+// RefreshGraph refreshes the existing graphify graph after a commit. It is
+// read-only with respect to the repository and never builds a missing graph.
+func (s *Service) RefreshGraph(ctx context.Context, request ProjectRequest) (GraphStatus, error) {
+	if err := validateProjectRequest(request); err != nil {
+		return GraphStatus{}, err
+	}
+	graphPath := filepath.Join(request.ProjectRoot, "graphify-out", "graph.json")
+	if _, err := os.Stat(graphPath); err != nil {
+		if os.IsNotExist(err) {
+			if s.graphify == nil {
+				return GraphStatus{GraphPath: graphPath, Reason: graphifyInstallReason}, nil
+			}
+			return s.graphify.Status(request.ProjectRoot), nil
+		}
+		return GraphStatus{}, err
+	}
+	if s.graphify == nil {
+		return GraphStatus{GraphPath: graphPath, Reason: graphifyInstallReason}, fmt.Errorf("%s", graphifyInstallReason)
+	}
+
+	key := request.ProjectRoot
+	s.graphRefreshMu.Lock()
+	if call := s.graphRefresh[key]; call != nil {
+		s.graphRefreshMu.Unlock()
+		select {
+		case <-call.done:
+			return call.status, call.err
+		case <-ctx.Done():
+			return call.status, ctx.Err()
+		}
+	}
+	call := &graphRefreshCall{done: make(chan struct{})}
+	s.graphRefresh[key] = call
+	s.graphRefreshMu.Unlock()
+
+	refreshContext, cancel := context.WithTimeout(ctx, graphifyTimeout)
+	status, err := s.graphify.Refresh(refreshContext, request.ProjectRoot)
+	cancel()
+	if err != nil {
+		status.Reason = boundedText(err.Error(), 500)
+	}
+	call.status = status
+	call.err = err
+	close(call.done)
+	s.graphRefreshMu.Lock()
+	delete(s.graphRefresh, key)
+	s.graphRefreshMu.Unlock()
+	if err != nil {
+		log.Printf("[knowledge-graph] refresh project=%s status=failed error=%q", request.ProjectID, boundedText(err.Error(), 500))
+		return status, err
+	}
+	log.Printf("[knowledge-graph] refresh project=%s status=refreshed graph=%s refreshed_at=%s", request.ProjectID, status.GraphPath, status.RefreshedAt)
+	return status, nil
+}
+
+// GraphRefreshJob adapts RefreshGraph to the commit-triggered watcher and
+// records one graph history entry for every run.
+func GraphRefreshJob(service *Service, history *projectjobs.History) projectjobs.Job {
+	return func(ctx context.Context, project projectjobs.ProjectRef, head string) error {
+		entry := projectjobs.HistoryEntry{Kind: "graph", Commit: head, At: time.Now()}
+		status, err := service.RefreshGraph(ctx, ProjectRequest{ProjectID: project.ID, ProjectRoot: project.Root})
+		switch {
+		case err != nil:
+			entry.OK = false
+			entry.Summary = "graph refresh failed"
+			entry.Reason = boundedText(err.Error(), 500)
+			if ctx.Err() != nil {
+				entry.Reason = "interrupted by a newer commit: " + entry.Reason
+			}
+		case status.RefreshedAt != "":
+			entry.OK = true
+			entry.Summary = "graph refreshed at " + status.RefreshedAt
+		default:
+			entry.OK = true
+			entry.Summary = "graph refresh skipped: graph not built"
+		}
+		if history != nil {
+			history.Record(project.ID, entry)
+		}
+		return err
+	}
 }

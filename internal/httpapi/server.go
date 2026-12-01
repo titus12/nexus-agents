@@ -24,9 +24,10 @@ import (
 
 	"nexus-agents/internal/catalog"
 	"nexus-agents/internal/codexrouter"
-	"nexus-agents/internal/knowledgebase"
-	"nexus-agents/internal/knowledgegraph"
 	"nexus-agents/internal/knowledgesync"
+	"nexus-agents/internal/migration"
+	"nexus-agents/internal/projectjobs"
+	"nexus-agents/internal/retrieval"
 	webui "nexus-agents/web"
 )
 
@@ -98,6 +99,7 @@ type Server struct {
 	codexRouter                     *codexrouter.Service
 	localDirectoryPicker            LocalDirectoryPicker
 	knowledgeSync                   *knowledgesync.Service
+	migrator                        *migration.Migrator
 	mux                             *http.ServeMux
 	webFS                           fs.FS
 	webFileServer                   http.Handler
@@ -135,22 +137,6 @@ func newServerWithOptions(store *catalog.Store, infrastructure *catalog.Infrastr
 	return newServerWithKnowledgeSyncOptions(store, infrastructure, router, picker, nil)
 }
 
-type knowledgeSyncOperationInput struct {
-	Mode               string                            `json:"mode"`
-	ModelID            string                            `json:"modelId,omitempty"`
-	ExternalReferences []knowledgesync.ExternalReference `json:"externalReferences,omitempty"`
-}
-
-type knowledgeShadowSearchInput struct {
-	Query         string   `json:"query"`
-	Mode          string   `json:"mode"`
-	Limit         int      `json:"limit"`
-	MaxTokens     int      `json:"maxTokens"`
-	Scope         string   `json:"scope,omitempty"`
-	GroupID       string   `json:"groupId,omitempty"`
-	ExpectedPaths []string `json:"expectedPaths,omitempty"`
-}
-
 func newServerWithKnowledgeSyncOptions(store *catalog.Store, infrastructure *catalog.InfrastructureService, router *codexrouter.Service, picker LocalDirectoryPicker, knowledgeSync *knowledgesync.Service) http.Handler {
 	return newServerWithStack(store, infrastructure, router, picker, knowledgeSync, nil)
 }
@@ -173,9 +159,7 @@ func newServerWithStack(store *catalog.Store, infrastructure *catalog.Infrastruc
 		picker = defaultLocalDirectoryPicker{}
 	}
 	if knowledgeSync == nil {
-		knowledgeSync = knowledgesync.NewService(knowledgesync.ServiceOptions{
-			ExportRoot: projectKnowledgeExportRoot,
-		})
+		knowledgeSync = knowledgesync.NewService(knowledgesync.ServiceOptions{})
 	}
 	webFS := webui.Dist()
 	server := &Server{
@@ -212,6 +196,40 @@ func NewServerWithStoreKnowledgeSyncAndCodexRouter(store *catalog.Store, knowled
 		defaultLocalDirectoryPicker{},
 		knowledgeSync,
 	)
+}
+
+type ProjectJobHooks struct {
+	RegisterJobs func(projectID, root string)
+	StartMapJob  func(ctx context.Context, projectID, root string) (string, error)
+	History      *projectjobs.History
+}
+
+func NewServerWithProjectJobs(store *catalog.Store, knowledgeSync *knowledgesync.Service, router *codexrouter.Service, hooks ProjectJobHooks) http.Handler {
+	handler := NewServerWithStoreKnowledgeSyncAndCodexRouter(store, knowledgeSync, router)
+	server, ok := handler.(*Server)
+	if !ok {
+		return handler
+	}
+	server.migrator = migration.NewMigrator(migration.MigratorOptions{
+		Runner:   migration.ExecRunner{},
+		StateDir: migrationStateDir(),
+		EnsureCodeGraph: func(ctx context.Context, root string) error {
+			_, err := server.infrastructure.EnsureCodeGraph(root)
+			return err
+		},
+		RegisterJobs: hooks.RegisterJobs,
+		StartMapJob:  hooks.StartMapJob,
+		History:      hooks.History,
+	})
+	return server
+}
+
+func migrationStateDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(".nexus", "migration")
+	}
+	return filepath.Join(home, ".nexus", "migration")
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -894,6 +912,43 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(parts) >= 2 && parts[1] == "migrate" {
+		projectRoot, ok := s.projectLocalPath(projectID)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if s.migrator == nil {
+			http.Error(w, "migration is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		if len(parts) == 3 && parts[2] == "preflight" {
+			if !allowMethods(w, r, http.MethodGet) {
+				return
+			}
+			report := s.migrator.Preflight(r.Context(), migration.ProjectRef{ID: projectID, Root: projectRoot})
+			writeJSON(w, http.StatusOK, report)
+			return
+		}
+		if len(parts) == 2 {
+			if !allowMethods(w, r, http.MethodPost) {
+				return
+			}
+			result, err := s.migrator.Migrate(r.Context(), migration.ProjectRef{ID: projectID, Root: projectRoot})
+			if err != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(err, migration.ErrMigrationRunning) || errors.Is(err, migration.ErrPreflightFailed) {
+					status = http.StatusConflict
+				}
+				http.Error(w, err.Error(), status)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
 	if len(parts) == 3 && parts[1] == "codegraph" && parts[2] == "ensure" {
 		if !allowMethods(w, r, http.MethodPost) {
 			return
@@ -901,15 +956,6 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 		projectRoot, ok := s.projectLocalPath(projectID)
 		if !ok {
 			http.NotFound(w, r)
-			return
-		}
-		if profile, profileErr := knowledgesync.LoadProfile(projectRoot); profileErr == nil {
-			if profile.UsesGraphify() {
-				http.Error(w, "该项目使用 Graphify，未启用 CodeGraph（codeGraph.provider: graphify）", http.StatusConflict)
-				return
-			}
-		} else if !errors.Is(profileErr, knowledgesync.ErrProfileNotFound) {
-			http.Error(w, profileErr.Error(), http.StatusInternalServerError)
 			return
 		}
 		setup, err := s.infrastructure.EnsureCodeGraph(projectRoot)
@@ -1005,103 +1051,49 @@ func (s *Server) handleProjectKnowledgePath(w http.ResponseWriter, r *http.Reque
 		http.NotFound(w, r)
 		return
 	}
-	if len(parts) == 0 {
-		if !allowMethods(w, r, http.MethodGet) {
-			return
+	if len(parts) >= 2 && parts[0] == "map" {
+		switch parts[1] {
+		case "replace-preview":
+			if !allowMethods(w, r, http.MethodGet) {
+				return
+			}
+			preview, err := s.knowledgeSync.ReplacePreview(r.Context(), knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, preview)
+		case "regenerate":
+			if !allowMethods(w, r, http.MethodPost) {
+				return
+			}
+			ref, err := s.knowledgeSync.RegenerateMap(r.Context(), knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot})
+			if err != nil {
+				if errors.Is(err, knowledgesync.ErrRegenerateConflict) || errors.Is(err, knowledgesync.ErrRegenerateRunning) {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, ref)
+		default:
+			http.NotFound(w, r)
 		}
-		bundle, err := knowledgebase.ScanBundle(projectRoot)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, bundle)
+		return
+	}
+	if len(parts) != 1 {
+		http.NotFound(w, r)
 		return
 	}
 	switch parts[0] {
-	case "sync-profile":
-		s.handleProjectKnowledgeSyncProfile(w, r, projectID, projectRoot)
-	case "sync-status":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		state, err := s.knowledgeSync.Status(projectID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, state)
-	case "discovery-preview":
-		if !allowMethods(w, r, http.MethodPost) {
-			return
-		}
-		proposal, err := s.knowledgeSync.DiscoverPolicy(r.Context(), knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot})
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"proposal": proposal,
-			"profile":  knowledgesync.ProfileFromDiscovery(proposal, ""),
-		})
-	case "initialize-preview":
-		if !allowMethods(w, r, http.MethodPost) {
-			return
-		}
-		var input knowledgeSyncOperationInput
-		if !decodeOptionalLimitedRequest(w, r, &input, 64*1024) {
-			return
-		}
-		request := knowledgesync.InitializeRequest{
-			ProjectRequest: knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot},
-			Mode:           input.Mode, ExternalReferences: input.ExternalReferences,
-			ModelID: strings.TrimSpace(input.ModelID),
-		}
-		var result knowledgesync.SyncResult
-		var err error
-		// OpenWiki runs take tens of minutes. Detach them from the HTTP request
-		// so a page refresh or dropped connection cannot kill the subprocess.
-		runCtx := context.WithoutCancel(r.Context())
-		switch strings.ToLower(strings.TrimSpace(input.Mode)) {
-		case "adopt":
-			result, err = s.knowledgeSync.AdoptExisting(runCtx, request.ProjectRequest)
-		case "domain-migrate", "migrate-domains":
-			result, err = s.knowledgeSync.MigrateDomainsPreview(runCtx, request.ProjectRequest)
-		case "enrich", "check-and-enrich":
-			result, err = s.knowledgeSync.CheckAndEnrich(runCtx, request)
-		default:
-			result, err = s.knowledgeSync.InitializePreview(runCtx, request)
-		}
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	case "check-updates":
-		if !allowMethods(w, r, http.MethodPost) {
-			return
-		}
-		result, err := s.knowledgeSync.CheckUpdates(r.Context(), knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot})
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	case "runs":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		runs, err := s.knowledgeSync.Runs(projectID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, runs)
-	case "proposals":
-		s.handleProjectKnowledgeProposals(w, r, projectID, projectRoot, parts[1:])
-	case "directory":
-		s.handleKnowledgeDirectory(w, r, projectID)
 	case "global-relations":
 		s.handleGlobalKnowledgeRelations(w, r, projectID)
+	case "status":
+		if !allowMethods(w, r, http.MethodGet) {
+			return
+		}
+		writeJSON(w, http.StatusOK, s.knowledgeSync.KnowledgeStatus(r.Context(), knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot}))
 	case "retrieve":
 		if !allowMethods(w, r, http.MethodGet) {
 			return
@@ -1115,258 +1107,16 @@ func (s *Server) handleProjectKnowledgePath(w http.ResponseWriter, r *http.Reque
 			r.URL.Query().Get("mode"),
 			limit,
 			maxTokens,
-			r.URL.Query().Get("engine"),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
-	case "validate":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		report, err := knowledgebase.Validate(projectRoot)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, report)
-	case "route":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		preview, err := knowledgebase.PreviewRoute(projectRoot, r.URL.Query().Get("task"))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, preview)
-	case "render":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		if docPath := r.URL.Query().Get("path"); docPath != "" {
-			doc, err := knowledgebase.RenderDocument(projectRoot, docPath)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusNotFound)
-				return
-			}
-			writeJSON(w, http.StatusOK, doc)
-			return
-		}
-		tree, err := knowledgebase.BuildRenderTree(projectRoot)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, tree)
-	case "maintenance":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		report, err := knowledgebase.Maintenance(projectRoot)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, report)
-	case "export":
-		s.handleProjectKnowledgeExport(w, r, projectID, projectRoot, parts[1:])
-	case "graph":
-		s.handleProjectKnowledgeGraph(w, r, projectID, projectRoot, parts[1:])
 	default:
 		http.NotFound(w, r)
 	}
 }
-
-func (s *Server) handleProjectKnowledgeGraph(w http.ResponseWriter, r *http.Request, projectID, projectRoot string, parts []string) {
-	if len(parts) != 1 {
-		http.NotFound(w, r)
-		return
-	}
-	switch parts[0] {
-	case "status":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		state, err := s.knowledgeSync.KnowledgeGraphStatus(projectID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, state)
-	case "runs":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		runs, err := s.knowledgeSync.KnowledgeGraphRuns(projectID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, runs)
-	case "shadow-runs":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		runs, err := s.knowledgeSync.KnowledgeGraphShadowRuns(projectID, limit)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, runs)
-	case "shadow-summary":
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		summary, err := s.knowledgeSync.KnowledgeGraphShadowSummary(projectID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, summary)
-	case "shadow-search":
-		if !allowMethods(w, r, http.MethodPost) {
-			return
-		}
-		var input knowledgeShadowSearchInput
-		if !decodeLimitedRequest(w, r, &input, 128*1024) {
-			return
-		}
-		if strings.TrimSpace(input.Query) == "" {
-			http.Error(w, "query is required", http.StatusBadRequest)
-			return
-		}
-		scopeProjects, scope, resolvedGroupID, err := s.shadowSearchProjects(projectID, input.Scope, input.GroupID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		retrievals := make([]knowledgesync.ScopedKnowledgeRetrieval, 0, len(scopeProjects))
-		var retrieval knowledgebase.RetrievalResult
-		for _, project := range scopeProjects {
-			root := strings.TrimSpace(project.LocalPath)
-			if root == "" {
-				root = strings.TrimSpace(project.Path)
-			}
-			if root == "" {
-				continue
-			}
-			options := knowledgebase.RetrieveOptions{
-				Mode: input.Mode, Limit: input.Limit, MaxTokens: input.MaxTokens,
-			}
-			if project.ID != projectID {
-				disabled := false
-				options.QueryRewrite.Enabled = &disabled
-			}
-			started := time.Now()
-			projectRetrieval, retrieveErr := knowledgebase.Retrieve(root, input.Query, options)
-			if retrieveErr != nil {
-				http.Error(w, retrieveErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			if project.ID == projectID {
-				retrieval = projectRetrieval
-			}
-			retrievals = append(retrievals, knowledgesync.ScopedKnowledgeRetrieval{
-				ProjectRequest: knowledgesync.ProjectRequest{ProjectID: project.ID, ProjectRoot: root},
-				Retrieval:      projectRetrieval, Latency: time.Since(started),
-			})
-		}
-		run, shadowErr := s.knowledgeSync.CompareKnowledgeGraphSearchScoped(
-			r.Context(),
-			knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot},
-			retrievals,
-			scope,
-			resolvedGroupID,
-			input.ExpectedPaths,
-		)
-		if shadowErr != nil && run.ID == "" {
-			writeKnowledgeSyncError(w, shadowErr)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"retrieval": retrieval, "shadow": run, "scopeProjects": scopeProjects,
-		})
-	case "sync", "rebuild":
-		if !allowMethods(w, r, http.MethodPost) {
-			return
-		}
-		result, err := s.knowledgeSync.SyncKnowledgeGraph(
-			r.Context(),
-			knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot},
-			parts[0] == "rebuild",
-		)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		state, _ := s.knowledgeSync.KnowledgeGraphStatus(projectID)
-		writeJSON(w, http.StatusOK, map[string]any{"result": result, "state": state})
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-func (s *Server) shadowSearchProjects(projectID, requestedScope, groupID string) ([]catalog.Project, string, string, error) {
-	current, ok := s.store.ProjectByID(projectID)
-	if !ok {
-		return nil, "", "", fmt.Errorf("project %s was not found", projectID)
-	}
-	scope := strings.ToLower(strings.TrimSpace(requestedScope))
-	if scope == "" {
-		groups, exists := s.store.ProjectGroupsForProject(projectID)
-		if !exists || len(groups) == 0 {
-			return []catalog.Project{current}, "project", "", nil
-		}
-		projects := make([]catalog.Project, 0)
-		for _, group := range groups {
-			groupProjects, found := s.store.ProjectsForGroup(group.ID)
-			if !found {
-				continue
-			}
-			projects = append(projects, groupProjects...)
-		}
-		resolvedGroupID := ""
-		if len(groups) == 1 {
-			resolvedGroupID = groups[0].ID
-		}
-		return orderScopedProjects(current, projects), "group", resolvedGroupID, nil
-	}
-	var projects []catalog.Project
-	switch scope {
-	case "project":
-		projects = []catalog.Project{current}
-	case "group":
-		groupID = strings.TrimSpace(groupID)
-		if groupID == "" {
-			return nil, "", "", fmt.Errorf("groupId is required for group scope")
-		}
-		groupProjects, exists := s.store.ProjectsForGroup(groupID)
-		if !exists {
-			return nil, "", "", fmt.Errorf("project group %s was not found", groupID)
-		}
-		member := false
-		for _, project := range groupProjects {
-			if project.ID == projectID {
-				member = true
-				break
-			}
-		}
-		if !member {
-			return nil, "", "", fmt.Errorf("project %s is not a member of group %s", projectID, groupID)
-		}
-		projects = groupProjects
-	case "all":
-		projects = s.store.Projects()
-	default:
-		return nil, "", "", fmt.Errorf("scope must be project, group, or all")
-	}
-	return orderScopedProjects(current, projects), scope, groupID, nil
-}
-
 func (s *Server) findProjectKnowledge(
 	ctx context.Context,
 	projectID string,
@@ -1374,18 +1124,17 @@ func (s *Server) findProjectKnowledge(
 	mode string,
 	limit int,
 	maxTokens int,
-	engine string,
-) (knowledgebase.RetrievalResult, error) {
-	projects, _, _, err := s.shadowSearchProjects(projectID, "project", "")
-	if err != nil {
-		return knowledgebase.RetrievalResult{}, err
+) (retrieval.RetrievalResult, error) {
+	project, ok := s.store.ProjectByID(projectID)
+	if !ok {
+		return retrieval.RetrievalResult{}, fmt.Errorf("project %s not found", projectID)
 	}
-	requests := projectKnowledgeRequests(projects)
+	requests := projectKnowledgeRequests([]catalog.Project{project})
 	if len(requests) == 0 {
-		return knowledgebase.RetrievalResult{}, fmt.Errorf("project %s has no searchable local path", projectID)
+		return retrieval.RetrievalResult{}, fmt.Errorf("project %s has no searchable local path", projectID)
 	}
 	if maxTokens <= 0 {
-		maxTokens = knowledgebase.DefaultRetrieveMaxTokens
+		maxTokens = retrieval.DefaultRetrieveMaxTokens
 	}
 	first, err := s.knowledgeSync.FindKnowledge(
 		ctx,
@@ -1394,11 +1143,11 @@ func (s *Server) findProjectKnowledge(
 		query,
 		knowledgesync.FindOptions{
 			Mode: mode, Limit: limit, MaxTokens: maxTokens,
-			Engine: engine, Scope: "project", Reason: "current",
+			Scope: "project", Reason: "current",
 		},
 	)
 	if err != nil {
-		return knowledgebase.RetrievalResult{}, err
+		return retrieval.RetrievalResult{}, err
 	}
 
 	peers, groupExists := s.projectGroupPeers(projectID)
@@ -1409,18 +1158,18 @@ func (s *Server) findProjectKnowledge(
 			if groupExists {
 				reason = "项目组内没有其他成员，无法扩展"
 			}
-			first.Diagnostics.NotSearched = append(first.Diagnostics.NotSearched, knowledgebase.NotSearchedProject{Reason: reason})
+			first.Diagnostics.NotSearched = append(first.Diagnostics.NotSearched, retrieval.NotSearchedProject{Reason: reason})
 		}
 		return first, nil
 	}
 
-	scoped := append([]catalog.Project{projects[0]}, expansion...)
+	scoped := append([]catalog.Project{project}, expansion...)
 	perProjectTokens := maxTokens / len(scoped)
 	if perProjectTokens < 1 {
 		perProjectTokens = 1
 	}
-	results := make([]knowledgebase.RetrievalResult, 0, len(scoped))
-	notSearched := make([]knowledgebase.NotSearchedProject, 0)
+	results := make([]retrieval.RetrievalResult, 0, len(scoped))
+	notSearched := make([]retrieval.NotSearchedProject, 0)
 	for index, project := range scoped {
 		if index == 0 {
 			// The current project was already searched above; reuse that result instead of querying again.
@@ -1429,7 +1178,7 @@ func (s *Server) findProjectKnowledge(
 		}
 		request, ok := projectKnowledgeRequest(project)
 		if !ok {
-			notSearched = append(notSearched, knowledgebase.NotSearchedProject{ProjectID: project.ID, Reason: "project has no searchable local path"})
+			notSearched = append(notSearched, retrieval.NotSearchedProject{ProjectID: project.ID, Reason: "project has no searchable local path"})
 			continue
 		}
 		projectContext, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1440,12 +1189,12 @@ func (s *Server) findProjectKnowledge(
 			query,
 			knowledgesync.FindOptions{
 				Mode: mode, Limit: limit, MaxTokens: perProjectTokens,
-				Engine: engine, Scope: "project", Reason: reason,
+				Scope: "project", Reason: reason,
 			},
 		)
 		cancel()
 		if findErr != nil {
-			notSearched = append(notSearched, knowledgebase.NotSearchedProject{ProjectID: project.ID, Reason: findErr.Error()})
+			notSearched = append(notSearched, retrieval.NotSearchedProject{ProjectID: project.ID, Reason: findErr.Error()})
 			continue
 		}
 		results = append(results, result)
@@ -1500,7 +1249,7 @@ func (s *Server) projectGroupPeers(projectID string) ([]catalog.Project, bool) {
 	return peers, true
 }
 
-func knowledgeExpansion(first knowledgebase.RetrievalResult, query string, peers []catalog.Project, groupExists bool) ([]catalog.Project, string) {
+func knowledgeExpansion(first retrieval.RetrievalResult, query string, peers []catalog.Project, groupExists bool) ([]catalog.Project, string) {
 	if len(peers) == 0 {
 		return nil, ""
 	}
@@ -1566,10 +1315,10 @@ func isTokenByte(value byte) bool {
 	return value == '_' || (value >= '0' && value <= '9') || (value >= 'a' && value <= 'z')
 }
 
-func mergeScopedKnowledgeResults(results []knowledgebase.RetrievalResult, notSearched []knowledgebase.NotSearchedProject, maxTokens int) knowledgebase.RetrievalResult {
+func mergeScopedKnowledgeResults(results []retrieval.RetrievalResult, notSearched []retrieval.NotSearchedProject, maxTokens int) retrieval.RetrievalResult {
 	merged := results[0]
 	merged.Scope = "group"
-	merged.Engine = "fts5"
+	merged.Engine = "source-index"
 	merged.Degraded = false
 	merged.FallbackReason = ""
 	merged.ProjectIDs = nil
@@ -1581,9 +1330,9 @@ func mergeScopedKnowledgeResults(results []knowledgebase.RetrievalResult, notSea
 	merged.MissingFiles = nil
 	merged.RoutingDocuments = nil
 
-	diagnostics := knowledgebase.RetrievalDiagnostics{
-		Searched:    make([]knowledgebase.DiagnosedProject, 0),
-		NotSearched: append([]knowledgebase.NotSearchedProject{}, notSearched...),
+	diagnostics := retrieval.RetrievalDiagnostics{
+		Searched:    make([]retrieval.DiagnosedProject, 0),
+		NotSearched: append([]retrieval.NotSearchedProject{}, notSearched...),
 		Complete:    true,
 	}
 	var blocks []string
@@ -1604,8 +1353,8 @@ func mergeScopedKnowledgeResults(results []knowledgebase.RetrievalResult, notSea
 		merged.MissingFiles = append(merged.MissingFiles, result.MissingFiles...)
 		merged.RoutingDocuments = append(merged.RoutingDocuments, result.RoutingDocuments...)
 		usedTokens += result.TokenBudget.UsedTokens
-		if result.Engine == "gbrain" {
-			merged.Engine = "gbrain"
+		if result.Engine == "source-index" {
+			merged.Engine = "source-index"
 		}
 		if result.Degraded {
 			merged.Degraded = true
@@ -1629,7 +1378,7 @@ func mergeScopedKnowledgeResults(results []knowledgebase.RetrievalResult, notSea
 	diagnostics.ZeroHit = diagnostics.Complete && rawHits == 0 && knowledgeHits == 0
 	merged.Diagnostics = diagnostics
 	merged.LoadedKnowledgeMarkdown = strings.Join(blocks, "\n\n")
-	merged.TokenBudget = knowledgebase.TokenBudget{MaxTokens: maxTokens, UsedTokens: usedTokens}
+	merged.TokenBudget = retrieval.TokenBudget{MaxTokens: maxTokens, UsedTokens: usedTokens}
 	if merged.TokenBudget.UsedTokens > maxTokens {
 		merged.TokenBudget.UsedTokens = maxTokens
 	}
@@ -1637,156 +1386,6 @@ func mergeScopedKnowledgeResults(results []knowledgebase.RetrievalResult, notSea
 		merged.Reason = "Project group retrieval was expanded from the current project."
 	}
 	return merged
-}
-
-func orderScopedProjects(current catalog.Project, projects []catalog.Project) []catalog.Project {
-	ordered := make([]catalog.Project, 0, len(projects))
-	ordered = append(ordered, current)
-	seen := map[string]bool{current.ID: true}
-	for _, project := range projects {
-		if seen[project.ID] {
-			continue
-		}
-		seen[project.ID] = true
-		ordered = append(ordered, project)
-	}
-	return ordered
-}
-
-func (s *Server) handleProjectKnowledgeSyncProfile(w http.ResponseWriter, r *http.Request, projectID, projectRoot string) {
-	switch r.Method {
-	case http.MethodGet:
-		profile, err := s.knowledgeSync.Profile(projectRoot)
-		if errors.Is(err, knowledgesync.ErrProfileNotFound) {
-			writeJSON(w, http.StatusOK, map[string]any{"exists": false, "profile": knowledgesync.DefaultProfile()})
-			return
-		}
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"exists": true, "profile": profile})
-	case http.MethodPut:
-		var profile knowledgesync.Profile
-		if !decodeLimitedRequest(w, r, &profile, 256*1024) {
-			return
-		}
-		if err := s.knowledgeSync.SaveProfile(projectRoot, profile); err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"exists": true, "profile": profile, "projectId": projectID})
-	default:
-		methodNotAllowed(w, http.MethodGet, http.MethodPut)
-	}
-}
-
-func (s *Server) handleProjectKnowledgeProposals(w http.ResponseWriter, r *http.Request, projectID, projectRoot string, parts []string) {
-	if len(parts) == 0 {
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		proposals, err := s.knowledgeSync.Proposals(projectID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, proposals)
-		return
-	}
-	proposalID := strings.TrimSpace(parts[0])
-	if proposalID == "" {
-		http.NotFound(w, r)
-		return
-	}
-	if len(parts) == 1 {
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		proposal, err := s.knowledgeSync.Proposal(projectID, proposalID)
-		if os.IsNotExist(err) {
-			http.NotFound(w, r)
-			return
-		}
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, proposal)
-		return
-	}
-	if len(parts) != 2 || !allowMethods(w, r, http.MethodPost) {
-		if len(parts) != 2 {
-			http.NotFound(w, r)
-		}
-		return
-	}
-	request := knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: projectRoot}
-	switch parts[1] {
-	case "apply":
-		var input knowledgesync.ApplyProposalInput
-		if !decodeOptionalLimitedRequest(w, r, &input, 256*1024) {
-			return
-		}
-		result, err := s.knowledgeSync.ApplyProposal(r.Context(), request, proposalID, input)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		_, _, _, _ = s.store.RescanProject(projectID)
-		_, _ = knowledgebase.ExportProjectKnowledge(projectID, projectRoot, projectKnowledgeExportRoot(projectID))
-		writeJSON(w, http.StatusOK, result)
-	case "reject":
-		result, err := s.knowledgeSync.RejectProposal(request, proposalID)
-		if err != nil {
-			writeKnowledgeSyncError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-func (s *Server) handleProjectKnowledgeExport(w http.ResponseWriter, r *http.Request, projectID string, projectRoot string, parts []string) {
-	exportRoot := projectKnowledgeExportRoot(projectID)
-	if len(parts) == 0 {
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		data, err := knowledgebase.ReadFreshExport(projectID, projectRoot, exportRoot)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, data)
-		return
-	}
-	if len(parts) == 1 && parts[0] == "refresh" {
-		if !allowMethods(w, r, http.MethodPost) {
-			return
-		}
-		manifest, err := knowledgebase.ExportProjectKnowledge(projectID, projectRoot, exportRoot)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, manifest)
-		return
-	}
-	if len(parts) == 1 && parts[0] == "doc" {
-		if !allowMethods(w, r, http.MethodGet) {
-			return
-		}
-		doc, err := knowledgebase.ReadExportDocument(exportRoot, r.URL.Query().Get("path"))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		writeJSON(w, http.StatusOK, doc)
-		return
-	}
-	http.NotFound(w, r)
 }
 
 func (s *Server) projectLocalPath(projectID string) (string, bool) {
@@ -1799,30 +1398,6 @@ func (s *Server) projectLocalPath(projectID string) (string, bool) {
 		localPath = strings.TrimSpace(project.Path)
 	}
 	return localPath, localPath != ""
-}
-
-func projectKnowledgeExportRoot(projectID string) string {
-	base := strings.TrimSpace(os.Getenv("NEXUS_KNOWLEDGE_EXPORT_DIR"))
-	if base == "" {
-		base = filepath.Join(".nexus-agents", "knowledge-exports")
-	}
-	return filepath.Join(base, slugifyForPath(projectID))
-}
-
-func slugifyForPath(value string) string {
-	value = strings.TrimSpace(strings.ToLower(value))
-	if value == "" {
-		return "project"
-	}
-	var builder strings.Builder
-	for _, r := range value {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			builder.WriteRune(r)
-		} else {
-			builder.WriteRune('_')
-		}
-	}
-	return builder.String()
 }
 
 func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
@@ -1838,9 +1413,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if project.KnowledgeSummary.Exists {
-		_, _ = knowledgebase.ExportProjectKnowledge(project.ID, project.LocalPath, projectKnowledgeExportRoot(project.ID))
-	}
+
 	writeJSON(w, http.StatusCreated, project)
 }
 
@@ -2115,36 +1688,6 @@ func decodeOptionalLimitedRequest(w http.ResponseWriter, r *http.Request, target
 		return true
 	}
 	return decodeLimitedRequest(w, r, target, maxBytes)
-}
-
-func writeKnowledgeSyncError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, knowledgesync.ErrOpenWikiBusy):
-		var busyErr *knowledgesync.OpenWikiBusyError
-		if errors.As(err, &busyErr) {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"code":      "openwiki_busy",
-				"projectId": busyErr.ActiveProjectID,
-				"message":   "OpenWiki generation is already running",
-			})
-			return
-		}
-		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, knowledgesync.ErrProjectSyncBusy):
-		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, knowledgesync.ErrProfileNotFound):
-		http.Error(w, err.Error(), http.StatusPreconditionFailed)
-	case errors.Is(err, knowledgegraph.ErrProviderDisabled):
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-	case errors.Is(err, knowledgegraph.ErrProviderUnavailable):
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-	case os.IsNotExist(err):
-		http.Error(w, err.Error(), http.StatusNotFound)
-	case strings.Contains(strings.ToLower(err.Error()), "stale"):
-		http.Error(w, err.Error(), http.StatusConflict)
-	default:
-		http.Error(w, err.Error(), http.StatusBadRequest)
-	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
