@@ -25,6 +25,8 @@ const (
 
 	refreshTimeout   = 120 * time.Second
 	refreshRetryWait = 60 * time.Second
+	// refreshBatchFiles is how many changed files are committed per transaction during a refresh.
+	refreshBatchFiles = 200
 	defaultLimit     = 20
 )
 
@@ -249,24 +251,38 @@ func (i *Index) refreshLocked(ctx context.Context, root string, options Options)
 		return RefreshStats{}, err
 	}
 
-	tx, err := i.db.BeginTx(ctx, nil)
+	// Files are written in batches, each in its own transaction, so a build that hits the refresh timeout
+	// keeps its progress and the next refresh resumes instead of starting over (unchanged files are skipped).
+	deleteChunksBase, err := i.db.PrepareContext(ctx, `DELETE FROM chunks WHERE file = ?`)
 	if err != nil {
+		return RefreshStats{}, err
+	}
+	defer deleteChunksBase.Close()
+	insertChunkBase, err := i.db.PrepareContext(ctx, `INSERT INTO chunks(file, start_line, end_line, text) VALUES(?, ?, ?, ?)`)
+	if err != nil {
+		return RefreshStats{}, err
+	}
+	defer insertChunkBase.Close()
+
+	var tx *sql.Tx
+	var deleteChunks, insertChunk *sql.Stmt
+	begin := func() error {
+		var beginErr error
+		if tx, beginErr = i.db.BeginTx(ctx, nil); beginErr != nil {
+			return beginErr
+		}
+		deleteChunks = tx.StmtContext(ctx, deleteChunksBase)
+		insertChunk = tx.StmtContext(ctx, insertChunkBase)
+		return nil
+	}
+	if err := begin(); err != nil {
 		return RefreshStats{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	stats := RefreshStats{Files: len(files), Truncated: truncated}
 	seen := make(map[string]bool, len(files))
-	deleteChunks, err := tx.PrepareContext(ctx, `DELETE FROM chunks WHERE file = ?`)
-	if err != nil {
-		return RefreshStats{}, err
-	}
-	defer deleteChunks.Close()
-	insertChunk, err := tx.PrepareContext(ctx, `INSERT INTO chunks(file, start_line, end_line, text) VALUES(?, ?, ?, ?)`)
-	if err != nil {
-		return RefreshStats{}, err
-	}
-	defer insertChunk.Close()
+	pending := 0
 
 	for _, file := range files {
 		seen[file.Relative] = true
@@ -302,6 +318,16 @@ func (i *Index) refreshLocked(ctx context.Context, root string, options Options)
 			stats.Updated++
 		} else {
 			stats.Added++
+		}
+		pending++
+		if pending >= refreshBatchFiles {
+			if err := tx.Commit(); err != nil {
+				return RefreshStats{}, err
+			}
+			pending = 0
+			if err := begin(); err != nil {
+				return RefreshStats{}, err
+			}
 		}
 	}
 	for relative := range existing {

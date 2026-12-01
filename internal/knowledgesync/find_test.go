@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"nexus-agents/internal/knowledgebase"
 	"nexus-agents/internal/knowledgegraph"
 	"nexus-agents/internal/sourceindex"
 )
@@ -273,6 +274,21 @@ func TestFindDiagnostics(t *testing.T) {
 		}
 	})
 
+	t.Run("no-sync-profile-keeps-legacy-fallback-reason", func(t *testing.T) {
+		graph := knowledgegraph.NewService(knowledgegraph.ServiceOptions{
+			Provider: &knowledgegraph.FakeProvider{}, Logf: func(string, ...any) {},
+		})
+		service := NewService(ServiceOptions{KnowledgeGraph: graph, SourceIndexDir: t.TempDir()})
+		t.Cleanup(func() { _ = service.Close() })
+		result, err := service.FindKnowledge(context.Background(), ProjectRequest{ProjectID: "nosync", ProjectRoot: t.TempDir()}, nil, "unmatched-marker-123", FindOptions{Mode: "context", MaxTokens: 6000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(result.FallbackReason, "knowledge sync profile not found") {
+			t.Fatalf("fallbackReason = %q", result.FallbackReason)
+		}
+	})
+
 	t.Run("gbrain-no-documents", func(t *testing.T) {
 		root, _, indexDir := newRawHitTestProject(t)
 		graph := knowledgegraph.NewService(knowledgegraph.ServiceOptions{
@@ -331,4 +347,46 @@ func TestFindDiagnostics(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
+}
+
+func TestFindReportsTruncatedRawIndex(t *testing.T) {
+	t.Setenv("NEXUS_KB_QUERY_REWRITE_ENABLED", "0")
+	root := t.TempDir()
+	for _, name := range []string{"a.md", "b.md", "c.md", "d.md"} {
+		writeRepoFile(t, root, "docs/"+name, "# "+name+"\n\nplain content\n")
+	}
+	profile := DefaultProfile()
+	profile.Scan.Limits.MaxFilesPerRun = 2
+	if err := SaveProfile(root, profile); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(ServiceOptions{KnowledgeGraph: &fakeGraphCoordinator{}, SourceIndexDir: t.TempDir()})
+	t.Cleanup(func() { _ = service.Close() })
+	request := ProjectRequest{ProjectID: "trunc", ProjectRoot: root}
+
+	var result knowledgebase.RetrievalResult
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var err error
+		result, err = service.FindKnowledge(context.Background(), request, nil, "zzunmatchedmarker9988", FindOptions{Mode: "context", MaxTokens: 6000, Engine: "fts5"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Diagnostics.Searched[0].RawIndex.State == sourceindex.StateReady {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("raw index did not become ready: %#v", result.Diagnostics)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !result.Diagnostics.Searched[0].RawIndex.Truncated {
+		t.Fatalf("truncation not reported: %#v", result.Diagnostics.Searched[0].RawIndex)
+	}
+	if result.Diagnostics.ZeroHit || result.Diagnostics.Complete {
+		t.Fatalf("a truncated index must not claim a complete zero-hit: %#v", result.Diagnostics)
+	}
+	if !strings.Contains(result.LoadedKnowledgeMarkdown, "已达文件数上限") {
+		t.Fatalf("truncation notice missing:\n%s", result.LoadedKnowledgeMarkdown)
+	}
 }

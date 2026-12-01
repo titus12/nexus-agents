@@ -514,3 +514,32 @@ func TestTemplateInitializationProviderIncompleteBlockConflicts(t *testing.T) {
 		t.Fatalf("incomplete block was overwritten:\n%s", data)
 	}
 }
+
+func TestTemplateInitializationKeepsExistingOpenCodeForDefaultProvider(t *testing.T) {
+	custom := "{\"mcp\":{\"codegraph\":{\"enabled\":false,\"type\":\"local\"}},\"theme\":\"x\"}\n"
+	target := t.TempDir()
+	path := filepath.Join(target, "opencode.json")
+	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	input := TemplateInitializationInput{TargetPath: target, ProjectType: TemplateProjectTypeGo}
+	preview, err := PreviewTemplateInitialization(input)
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	for _, write := range preview.Writes {
+		if write.RelativePath == "opencode.json" && write.Action != "conflict" {
+			t.Fatalf("opencode.json action = %q, want conflict", write.Action)
+		}
+	}
+	if _, err := ApplyTemplateInitialization(input); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != custom {
+		t.Fatalf("existing opencode.json was rewritten:\n%s", got)
+	}
+}

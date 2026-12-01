@@ -176,3 +176,47 @@ func TestGraphifyStatusReportsGraphState(t *testing.T) {
 		t.Fatalf("status = %#v", status)
 	}
 }
+
+type countingGraphifyRunner struct {
+	mu       sync.Mutex
+	versions int
+	updates  int
+}
+
+func (c *countingGraphifyRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(args) > 0 && args[0] == "update" {
+		c.updates++
+		return []byte("updated"), nil
+	}
+	c.versions++
+	return []byte("graphify 0.9.99"), nil
+}
+
+func TestGraphifyRefreshProbesVersionOnce(t *testing.T) {
+	runner := &countingGraphifyRunner{}
+	client := &GraphifyCLI{Runner: runner, LookPath: func() (string, error) { return "graphify", nil }}
+	if _, err := client.Refresh(context.Background(), t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if runner.updates != 1 || runner.versions != 1 {
+		t.Fatalf("updates=%d versions=%d, want 1 update and 1 version probe", runner.updates, runner.versions)
+	}
+}
+
+func TestRefreshStructureGraphHonoursCancelledRun(t *testing.T) {
+	graph := &fakeStructureGraph{}
+	service := &Service{graphify: graph}
+	profile := DefaultProfile()
+	profile.CodeGraph.Provider = CodeGraphProviderGraphify
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	run := SyncRun{}
+	service.refreshStructureGraph(cancelled, ProjectRequest{ProjectID: "p", ProjectRoot: t.TempDir()}, profile, &run)
+	if graph.calls() != 0 {
+		t.Fatalf("refresh ran %d times for a cancelled sync", graph.calls())
+	}
+}

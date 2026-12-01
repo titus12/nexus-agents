@@ -21,8 +21,10 @@
     },
     {
       "name": "Notify",
-      "callers": [],
-      "note": "Interface dispatch has no static edge; an empty result must not be read as \"no callers\"."
+      "callers": [
+        {"file": "service/notifier.go", "symbol": "Dispatch"}
+      ],
+      "note": "Interface dispatch has no static edge; a miss here is expected and an empty result must not be read as \"no callers\"."
     }
   ]
 }

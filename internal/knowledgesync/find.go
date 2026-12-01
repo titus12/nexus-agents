@@ -1,6 +1,7 @@
 package knowledgesync
 
 import (
+	"errors"
 	"context"
 	"fmt"
 	"log"
@@ -33,6 +34,8 @@ type projectFindContext struct {
 	project       ProjectRequest
 	profile       Profile
 	profileExists bool
+	// profileErr is the LoadProfile failure; it stays the legacy fallbackReason when GBrain is skipped.
+	profileErr error
 	raw           sourceindex.State
 	rawHits       []sourceindex.Hit
 	termsUsed     int
@@ -125,6 +128,9 @@ func (s *Service) FindKnowledge(
 		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, knowledgegraph.ErrProviderDisabled), nil
 	}
 	primaryContext := contexts[0]
+	if primaryContext.profileErr != nil {
+		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, primaryContext.profileErr), nil
+	}
 	if !primaryContext.profile.KnowledgeGraph.Enabled {
 		return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, knowledgegraph.ErrProviderDisabled), nil
 	}
@@ -132,8 +138,11 @@ func (s *Service) FindKnowledge(
 	sourceIDs := make([]string, 0, len(projects))
 	searchProjects := make([]ProjectRequest, 0, len(projects))
 	for _, context := range contexts {
-		if !context.profileExists {
-			continue
+		if context.profileErr != nil {
+			if errors.Is(context.profileErr, ErrProfileNotFound) {
+				continue
+			}
+			return finishDegradedFindResult(baseline, contexts, outcome, rawSection, rawUsedTokens, maxTokens, options, context.profileErr), nil
 		}
 		if !context.profile.KnowledgeGraph.Enabled {
 			continue
@@ -234,6 +243,8 @@ func loadFindContexts(projects []ProjectRequest) []projectFindContext {
 		if err == nil {
 			context.profile = profile
 			context.profileExists = true
+		} else {
+			context.profileErr = err
 		}
 		contexts = append(contexts, context)
 	}
@@ -348,8 +359,10 @@ func rawIndexNotice(contexts []projectFindContext, rawSection string, knowledgeH
 		return ""
 	}
 	notReady := false
+	truncated := false
 	termsUsed := 0
 	for _, context := range contexts {
+		truncated = truncated || context.raw.Truncated
 		switch context.raw.Status {
 		case sourceindex.StateBuilding, sourceindex.StateFailed:
 			notReady = true
@@ -363,6 +376,9 @@ func rawIndexNotice(contexts []projectFindContext, rawSection string, knowledgeH
 		return "查询词少于 3 个字符，原文索引未检索"
 	}
 	if knowledgeHits == 0 {
+		if truncated {
+			return "无命中（原文索引已达文件数上限被截断，未覆盖全部文件，无命中不代表不存在）"
+		}
 		return "无命中"
 	}
 	return ""
@@ -477,11 +493,13 @@ func buildFindDiagnostics(contexts []projectFindContext, outcome *knowledgeOutco
 			Reason:    reason,
 			RawIndex: knowledgebase.RawIndexDiagnostic{
 				State: rawState, RefreshedAt: context.raw.RefreshedAt, Reason: context.raw.Reason,
+				Truncated: context.raw.Truncated,
 			},
 			KnowledgeBase: state,
 			Hits:          hitCount,
 		})
-		if rawState != sourceindex.StateReady {
+		// A truncated index did not cover every file, so an empty result is not proof of absence.
+		if rawState != sourceindex.StateReady || context.raw.Truncated {
 			diagnostics.Complete = false
 		}
 		if state.Degraded {

@@ -197,3 +197,56 @@ func TestEnsureFreshReturnsBuildingWhenIndexIsAbsent(t *testing.T) {
 	}
 	t.Fatalf("background build did not finish: %#v", index.Status())
 }
+
+func TestRefreshResumesAfterInterruptedBuild(t *testing.T) {
+	root := t.TempDir()
+	const total = 1500
+	for index := 0; index < total; index++ {
+		writeSourceFile(t, root, fmt.Sprintf("f%04d.md", index), fmt.Sprintf("# Document %d\n\ncontent %d\n", index, index))
+	}
+	index := openTestIndex(t)
+	options := Options{MaxFileSizeKB: 512, MaxFiles: 3000}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				if existing, err := index.loadFileMeta(); err == nil && len(existing) >= refreshBatchFiles {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	_, err := index.Refresh(ctx, root, options)
+	close(stop)
+	cancel()
+	if err == nil {
+		t.Skip("build finished before it could be interrupted")
+	}
+	committed, loadErr := index.loadFileMeta()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if len(committed) == 0 || len(committed) >= total {
+		t.Fatalf("interrupted build kept %d of %d files, want a partial batch", len(committed), total)
+	}
+	if status := index.Status(); status.Status == StateReady {
+		t.Fatalf("an unfinished first build must not be ready: %#v", status)
+	}
+
+	stats, err := index.Refresh(context.Background(), root, options)
+	if err != nil {
+		t.Fatalf("resume refresh: %v", err)
+	}
+	if stats.Files != total || stats.Added != total-len(committed) {
+		t.Fatalf("resume stats = %#v, want %d files and %d added", stats, total, total-len(committed))
+	}
+	if status := index.Status(); status.Status != StateReady || status.Files != total {
+		t.Fatalf("status after resume = %#v", status)
+	}
+}

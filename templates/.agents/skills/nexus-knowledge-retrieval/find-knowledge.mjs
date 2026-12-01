@@ -84,13 +84,17 @@ if (args["list-global"]) {
     mode: "context",
     maxTokens: String(args["max-tokens"] || "6000"),
   });
+  // One retrieve call feeds both the raw-text hits (loadedKnowledgeMarkdown) and the diagnostics, so the
+  // diagnostics always describe the content printed here.
+  let loadedKnowledgeMarkdown = "";
   let diagnostics = null;
   try {
     const retrieval = await requestJson(`${knowledge}/retrieve?${retrievalParams}`);
+    loadedKnowledgeMarkdown = retrieval.loadedKnowledgeMarkdown ?? "";
     diagnostics = retrieval.diagnostics ?? null;
   } catch (error) {
     diagnostics = { error: String(error.message || error) };
   }
-  console.log(JSON.stringify({ query, projectRoots, entries: result.entries, diagnostics }, null, 2));
+  console.log(JSON.stringify({ query, projectRoots, entries: result.entries, loadedKnowledgeMarkdown, diagnostics }, null, 2));
 }
 

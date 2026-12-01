@@ -356,7 +356,7 @@ func TestKnowledgeRetrieveUsesGBrainProjectGroupContextPackAndWorkflowContract(t
 		}
 	}
 
-	if len(provider.SearchQueries) != 3 {
+	if len(provider.SearchQueries) != 2 {
 		t.Fatalf("search queries = %#v", provider.SearchQueries)
 	}
 }
@@ -426,6 +426,14 @@ func runHTTPGit(t *testing.T, root string, args ...string) {
 
 func newScopeKnowledgeServer(t *testing.T, withGroup bool) http.Handler {
 	t.Helper()
+	if withGroup {
+		return newScopeKnowledgeServerWithGroup(t, []string{"proj-a", "proj-b", "proj-c"})
+	}
+	return newScopeKnowledgeServerWithGroup(t, nil)
+}
+
+func newScopeKnowledgeServerWithGroup(t *testing.T, groupMembers []string) http.Handler {
+	t.Helper()
 	t.Setenv("NEXUS_KB_QUERY_REWRITE_ENABLED", "0")
 	roots := map[string]string{
 		"proj-a": t.TempDir(),
@@ -453,10 +461,8 @@ func newScopeKnowledgeServer(t *testing.T, withGroup bool) http.Handler {
 		},
 		ProjectConfigSets: map[string][]catalog.ProjectCopy{"proj-a": {}, "proj-b": {}, "proj-c": {}},
 	}
-	if withGroup {
-		data.ProjectGroups = []catalog.ProjectGroup{{
-			ID: "group-abc", Name: "ABC", ProjectIDs: []string{"proj-a", "proj-b", "proj-c"},
-		}}
+	if len(groupMembers) > 0 {
+		data.ProjectGroups = []catalog.ProjectGroup{{ID: "group-abc", Name: "ABC", ProjectIDs: groupMembers}}
 	}
 	store := catalog.NewStoreFromData(data, nil, nil)
 	service := knowledgesync.NewService(knowledgesync.ServiceOptions{
@@ -545,5 +551,19 @@ func TestFindSameNameCandidates(t *testing.T) {
 	reasons := searchedReasons(result)
 	if reasons["proj-a"] != "current" || reasons["proj-b"] != "named" {
 		t.Fatalf("reasons = %#v", reasons)
+	}
+}
+
+func TestFindSoloGroupStatement(t *testing.T) {
+	server := newScopeKnowledgeServerWithGroup(t, []string{"proj-a"})
+	result := retrieveKnowledge(t, server, "proj-a", "betaword")
+	found := false
+	for _, notSearched := range result.Diagnostics.NotSearched {
+		if strings.Contains(notSearched.Reason, "项目组内没有其他成员") {
+			found = true
+		}
+	}
+	if !found || !result.Diagnostics.ZeroHit {
+		t.Fatalf("a zero-hit in a solo group must say it cannot expand: %#v", result.Diagnostics)
 	}
 }

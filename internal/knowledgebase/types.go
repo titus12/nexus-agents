@@ -199,6 +199,8 @@ type RawIndexDiagnostic struct {
 	State       string `json:"state"`
 	RefreshedAt string `json:"refreshedAt,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+	// Truncated reports that the raw index stopped at its file cap, so a miss does not prove absence.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 type KnowledgeBaseState struct {

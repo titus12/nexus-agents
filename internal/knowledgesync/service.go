@@ -171,11 +171,12 @@ func (s *Service) Runs(projectID string) ([]SyncRun, error) {
 
 // refreshStructureGraph refreshes the project structure graph when the project
 // selected Graphify. Refresh failures never fail the knowledge sync run.
-func (s *Service) refreshStructureGraph(request ProjectRequest, profile Profile, run *SyncRun) []string {
-	if run == nil || !profile.UsesGraphify() || s.graphify == nil {
+func (s *Service) refreshStructureGraph(ctx context.Context, request ProjectRequest, profile Profile, run *SyncRun) []string {
+	if run == nil || !profile.UsesGraphify() || s.graphify == nil || ctx.Err() != nil {
 		return nil
 	}
-	refreshContext, cancel := context.WithTimeout(context.Background(), graphifyTimeout)
+	// The run context makes a cancelled sync stop the refresh instead of waiting out graphifyTimeout.
+	refreshContext, cancel := context.WithTimeout(ctx, graphifyTimeout)
 	defer cancel()
 	status, err := s.graphify.Refresh(refreshContext, request.ProjectRoot)
 	if err != nil {
@@ -686,7 +687,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 				run.EndedAt = now
 				run.Metadata = manifestRunMetadata("delta-noop", 0, 0, 0, 0, 0, baseRevision)
 				s.recordRunStage(&run, StageCompleted, 100)
-				s.refreshStructureGraph(request.ProjectRequest, profile, &run)
+				s.refreshStructureGraph(ctx, request.ProjectRequest, profile, &run)
 				if err := s.store.SaveRun(run); err != nil {
 					return SyncResult{}, err
 				}
@@ -907,7 +908,7 @@ func (s *Service) compilePreviewWithLocks(ctx context.Context, request Initializ
 	} else if repairFallback {
 		selectStructuralRepairChanges(&proposal, sourcePathChanges)
 	}
-	s.refreshStructureGraph(request.ProjectRequest, profile, &run)
+	s.refreshStructureGraph(ctx, request.ProjectRequest, profile, &run)
 	proposal.Warnings = append(proposal.Warnings, generated.Warnings...)
 	proposal.Warnings = append(proposal.Warnings, run.Warnings...)
 	proposal.Validation.Warnings = append(proposal.Validation.Warnings, generated.Warnings...)

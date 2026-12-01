@@ -105,7 +105,9 @@ func PreviewTemplateInitialization(input TemplateInitializationInput) (TemplateI
 			preview.Summary.Protected++
 			continue
 		}
-		if relativePath == "opencode.json" {
+		// Only the Graphify provider merges into opencode.json; otherwise an existing user file keeps
+		// the template conflict semantics and is never rewritten.
+		if relativePath == "opencode.json" && provider == templateProviderGraphify {
 			openCodeWrite, err := templateInitializationOpenCodeWrite(targetPath, provider)
 			if err != nil {
 				return TemplateInitializationPreview{}, err

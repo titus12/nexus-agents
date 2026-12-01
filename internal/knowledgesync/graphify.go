@@ -107,9 +107,10 @@ func (c *GraphifyCLI) Refresh(ctx context.Context, projectRoot string) (GraphSta
 		graphifyRefreshMu.Unlock()
 	}()
 
-	status := c.Status(absolute)
-	if !status.Installed {
-		return status, fmt.Errorf("%s", graphifyInstallReason)
+	// Check installation without Status: its version probe starts Python, and Status runs once after the update.
+	if executable, lookupErr := c.lookup(); lookupErr != nil || executable == "" {
+		return GraphStatus{GraphPath: filepath.Join(absolute, "graphify-out", "graph.json"), Reason: graphifyInstallReason},
+			fmt.Errorf("%s", graphifyInstallReason)
 	}
 	refreshContext, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()

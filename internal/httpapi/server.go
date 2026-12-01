@@ -1404,10 +1404,12 @@ func (s *Server) findProjectKnowledge(
 	peers, groupExists := s.projectGroupPeers(projectID)
 	expansion, reason := knowledgeExpansion(first, query, peers, groupExists)
 	if len(expansion) == 0 {
-		if first.Diagnostics.ZeroHit && !groupExists {
-			first.Diagnostics.NotSearched = append(first.Diagnostics.NotSearched, knowledgebase.NotSearchedProject{
-				Reason: "未配置项目组，无法扩展",
-			})
+		if first.Diagnostics.ZeroHit {
+			reason := "未配置项目组，无法扩展"
+			if groupExists {
+				reason = "项目组内没有其他成员，无法扩展"
+			}
+			first.Diagnostics.NotSearched = append(first.Diagnostics.NotSearched, knowledgebase.NotSearchedProject{Reason: reason})
 		}
 		return first, nil
 	}
@@ -1420,14 +1422,15 @@ func (s *Server) findProjectKnowledge(
 	results := make([]knowledgebase.RetrievalResult, 0, len(scoped))
 	notSearched := make([]knowledgebase.NotSearchedProject, 0)
 	for index, project := range scoped {
+		if index == 0 {
+			// The current project was already searched above; reuse that result instead of querying again.
+			results = append(results, first)
+			continue
+		}
 		request, ok := projectKnowledgeRequest(project)
 		if !ok {
 			notSearched = append(notSearched, knowledgebase.NotSearchedProject{ProjectID: project.ID, Reason: "project has no searchable local path"})
 			continue
-		}
-		reasonForProject := reason
-		if index == 0 {
-			reasonForProject = "current"
 		}
 		projectContext, cancel := context.WithTimeout(ctx, 10*time.Second)
 		result, findErr := s.knowledgeSync.FindKnowledge(
@@ -1437,7 +1440,7 @@ func (s *Server) findProjectKnowledge(
 			query,
 			knowledgesync.FindOptions{
 				Mode: mode, Limit: limit, MaxTokens: perProjectTokens,
-				Engine: engine, Scope: "project", Reason: reasonForProject,
+				Engine: engine, Scope: "project", Reason: reason,
 			},
 		)
 		cancel()
@@ -1522,10 +1525,23 @@ func queryReferencesProject(query string, project catalog.Project) bool {
 		return true
 	}
 	name := strings.ToLower(strings.TrimSpace(project.Name))
-	if len([]rune(name)) >= 2 && strings.Contains(lowerQuery, name) {
-		return true
+	if len([]rune(name)) < 2 {
+		return false
 	}
-	return false
+	if isASCII(name) {
+		return containsWordToken(lowerQuery, name)
+	}
+	// Names with non-ASCII characters (for example Chinese) have no word boundaries; match as substring.
+	return strings.Contains(lowerQuery, name)
+}
+
+func isASCII(value string) bool {
+	for index := 0; index < len(value); index++ {
+		if value[index] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func containsWordToken(text, token string) bool {
