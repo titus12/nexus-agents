@@ -287,14 +287,6 @@ export type ProjectInput = {
   groupIds?: string[];
 };
 
-export type CodeGraphSetup = {
-  projectPath: string;
-  indexPath?: string;
-  version?: string;
-  initialized: boolean;
-  action: "init" | "sync" | string;
-};
-
 export type ProjectGroup = {
   id: string;
   name: string;
@@ -516,7 +508,7 @@ export type ModelRouteResolution = {
 };
 
 export type InfrastructureItem = {
-  id: "rtk" | "codegraph" | "openwiki" | "gbrain" | "repomix" | string;
+  id: "rtk" | "openwiki" | "gbrain" | "repomix" | string;
   name: string;
   kind: "token_proxy" | "code_context" | "knowledge_compiler" | "knowledge_graph" | "context_pack" | string;
   status: "ready" | "missing" | "not_installed" | "unhealthy" | "unknown" | string;
@@ -635,13 +627,6 @@ export type KnowledgeSyncProfile = {
     limits: { maxFileSizeKB: number; maxFilesPerRun: number };
   };
   instructions: { requiredTopics: string[]; additional: string };
-  codeGraph: {
-    enabled: boolean;
-    impactDepth: number;
-    includeCallers: boolean;
-    includeCallees: boolean;
-    includeRelatedTests: boolean;
-  };
   openWiki: { enabled: boolean; version: string };
   knowledgeGraph: {
     enabled: boolean;
@@ -686,7 +671,6 @@ export type KnowledgeInventory = {
   readmes: string[];
   existingKnowledge: string[];
   extensions: Record<string, number>;
-  codeGraphSummary?: string;
   truncated: boolean;
 };
 
@@ -937,7 +921,6 @@ export type KnowledgeStatus = {
     reason?: string;
     mcp: { ok: boolean; reason?: string };
   };
-  codegraph: { installed: boolean; initialized: boolean };
   sourceIndex: { state: string; files: number; truncated: boolean; refreshedAt?: string; reason?: string };
   map: {
     domains: number;

@@ -353,7 +353,6 @@ tr:last-child td { border-bottom: none; }
 .asset-card.project-copy.workflow { --asset-accent: #817cff; }
 .infrastructure-card { --asset-accent: #48bbb2; cursor: pointer; }
 .infrastructure-card.rtk { --asset-accent: #c99561; }
-.infrastructure-card.codegraph { --asset-accent: #48bbb2; }
 .infrastructure-card.gbrain { --asset-accent: #817cff; }
 .infrastructure-card.repomix { --asset-accent: #c597b5; }
 .infrastructure-actions { justify-content: flex-start; margin: 12px 0 16px; }

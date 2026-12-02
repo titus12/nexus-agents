@@ -238,22 +238,22 @@ func TestInstallFromGitHubReusesTheEntryForTheSameRepositoryAndAvoidsIDCollision
 
 	clash := graphifyResolution()
 	clash.RepoID = 999
-	clash.FullName = "someone/codegraph"
-	clash.GitHubURL = "https://github.com/someone/codegraph"
-	clash.SuggestedID = "codegraph"
-	clash.Package = "codegraph-fork"
-	clash.Executable = "codegraph-fork"
+	clash.FullName = "someone/openwiki"
+	clash.GitHubURL = "https://github.com/someone/openwiki"
+	clash.SuggestedID = "openwiki"
+	clash.Package = "openwiki-fork"
+	clash.Executable = "openwiki-fork"
 	runner := &scriptedRunner{answers: map[string]scriptedAnswer{
-		"uv --version":                   {output: "uv"},
-		"uv tool install codegraph-fork": {output: "ok"},
-		"codegraph-fork --version":       {output: "1.0.0"},
+		"uv --version":                  {output: "uv"},
+		"uv tool install openwiki-fork": {output: "ok"},
+		"openwiki-fork --version":       {output: "1.0.0"},
 	}}
 	service = newCustomTestService(t, runner, &fakeResolver{resolution: clash}, "")
 	item, err := service.InstallFromGitHub(context.Background(), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if item.ID == "codegraph" || item.ID == "" {
+	if item.ID == "openwiki" || item.ID == "" {
 		t.Fatalf("a custom entry must not take over the built-in id: %q", item.ID)
 	}
 }

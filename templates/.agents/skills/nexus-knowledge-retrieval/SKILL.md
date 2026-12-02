@@ -1,17 +1,25 @@
 ---
 name: nexus-knowledge-retrieval
-description: Find ranked code, document and test entrypoints before project work, and maintain verified cross-project relations when work concludes.
+description: Find ranked cross-project entrypoints and relations when a task needs them, and maintain verified cross-project relations when work concludes.
 ---
 
 # Nexus Knowledge Directory
 
-Run from the repository root before code exploration, debugging, review or implementation:
+Run from the repository root when a task needs cross-project entrypoints or relations. In-repository code location follows the `graphify` section in `AGENTS.md` and does not require this helper first:
 
 ```text
 node .agents/skills/nexus-knowledge-retrieval/find-knowledge.mjs --query "<task or question>"
 ```
 
-The helper finds the imported Nexus project from the working directory. The result contains ordered candidate files and symbols in each matched entry and the local root of each referenced project. Start with the highest ranked useful target and read further only as needed. The files you actually inspect are the evidence. If there is no relevant result, use precise source search. If the repository has not been imported, report that the directory is unavailable and use local source search when possible.
+The helper finds the imported Nexus project from the working directory and prints markdown: map hits (ranked entries with `path::symbol` targets), raw source hits, and the local root of each referenced project. A line starting with `↳ L<n>:` under a target is its declaration lifted from the source file (signature, field or type line); it is omitted when the symbol is not found, so a bare target still needs a read. Add `--json` only when a script needs the raw payload.
+
+When the helper is run, its map hits are cross-project context. For in-repository code, use the `graphify` section in `AGENTS.md`:
+
+1. Pick the highest ranked target that fits the task.
+2. When the project has a graphify graph, pass the `path::symbol` target unchanged to graphify (`get_node`, `get_neighbors`, `affected`) to reach callers, callees and related nodes. For "who directly references, calls or implements it", use `affected` with `depth=1` or `get_neighbors`; `affected` defaults to depth 2 and then also lists indirect nodes, which must be labelled as indirect in the answer. On `Ambiguous`, retry with a listed node id. On an empty result, `No unique node match`, `No node matching` or `No affected nodes found`, do not conclude from it: use `Grep` once to verify.
+3. Read the files the seeds and their graph neighborhood point to. The files you actually inspect are the evidence.
+
+If there is no relevant result, use precise source search. If the repository has not been imported, report that the directory is unavailable and use local source search when possible.
 
 ## At task close
 

@@ -39,7 +39,7 @@ func TestKnowledgeStatus(t *testing.T) {
 	migratedRoot := t.TempDir()
 	writeStatusFixture(t, migratedRoot)
 	profile := knowledgesync.DefaultProfile()
-	profile.Migration.Version = 1
+	profile.Migration.Version = knowledgesync.CurrentMigrationVersion
 	if err := knowledgesync.SaveProfile(migratedRoot, profile); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestKnowledgeStatus(t *testing.T) {
 	noGraphifyRoot := t.TempDir()
 	writeStatusFixture(t, noGraphifyRoot)
 	noGraphifyProfile := knowledgesync.DefaultProfile()
-	noGraphifyProfile.Migration.Version = 1
+	noGraphifyProfile.Migration.Version = knowledgesync.CurrentMigrationVersion
 	if err := knowledgesync.SaveProfile(noGraphifyRoot, noGraphifyProfile); err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +68,16 @@ func TestKnowledgeStatus(t *testing.T) {
 	oldProjectRoot := t.TempDir()
 	writeStatusFixture(t, oldProjectRoot)
 	if err := knowledgesync.SaveProfile(oldProjectRoot, knowledgesync.DefaultProfile()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A project migrated by the CodeGraph-era version (migration.version 1) still runs the retired
+	// setup, so it is offered the upgrade instead of being reported as migrated.
+	codeGraphEraRoot := t.TempDir()
+	writeStatusFixture(t, codeGraphEraRoot)
+	codeGraphEraProfile := knowledgesync.DefaultProfile()
+	codeGraphEraProfile.Migration.Version = 1
+	if err := knowledgesync.SaveProfile(codeGraphEraRoot, codeGraphEraProfile); err != nil {
 		t.Fatal(err)
 	}
 
@@ -82,8 +92,9 @@ func TestKnowledgeStatus(t *testing.T) {
 			{ID: "not-migrated", Name: "Not migrated", Path: notMigratedRoot, LocalPath: notMigratedRoot},
 			{ID: "no-graphify", Name: "No graphify", Path: noGraphifyRoot, LocalPath: noGraphifyRoot},
 			{ID: "old-project", Name: "Old", Path: oldProjectRoot, LocalPath: oldProjectRoot},
+			{ID: "codegraph-era", Name: "CodeGraph era", Path: codeGraphEraRoot, LocalPath: codeGraphEraRoot},
 		},
-		ProjectConfigSets: map[string][]catalog.ProjectCopy{"migrated": {}, "not-migrated": {}, "no-graphify": {}, "old-project": {}},
+		ProjectConfigSets: map[string][]catalog.ProjectCopy{"migrated": {}, "not-migrated": {}, "no-graphify": {}, "old-project": {}, "codegraph-era": {}},
 	}, nil, nil)
 	service := knowledgesync.NewService(knowledgesync.ServiceOptions{
 		SourceIndexDir: t.TempDir(),
@@ -119,6 +130,9 @@ func TestKnowledgeStatus(t *testing.T) {
 	oldProject := requestStatus(t, server, "old-project")
 	if oldProject.Migrated {
 		t.Fatalf("old project without marker reported as migrated")
+	}
+	if codeGraphEra := requestStatus(t, server, "codegraph-era"); codeGraphEra.Migrated {
+		t.Fatalf("a migration.version 1 project must be offered the upgrade: %#v", codeGraphEra)
 	}
 
 	noGraphifyService := knowledgesync.NewService(knowledgesync.ServiceOptions{

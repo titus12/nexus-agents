@@ -40,7 +40,6 @@ type MigratorOptions struct {
 	StateDir            string
 	PreviewInit         func(catalog.TemplateInitializationInput) (catalog.TemplateInitializationPreview, error)
 	ApplyInit           func(catalog.TemplateInitializationInput) (catalog.TemplateInitializationResult, error)
-	EnsureCodeGraph     func(ctx context.Context, root string) error
 	RegisterJobs        func(projectID, root string)
 	StartMapJob         func(ctx context.Context, projectID, root string) (string, error)
 	History             *projectjobs.History
@@ -151,7 +150,7 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 		return result, err
 	}
 
-	if profile.Migration.Version >= 1 && fileExists(filepath.Join(project.Root, "graphify-out", "graph.json")) {
+	if profile.Migration.Version >= knowledgesync.CurrentMigrationVersion && fileExists(filepath.Join(project.Root, "graphify-out", "graph.json")) {
 		result.Steps = append(result.Steps, MigrateStep{ID: "already-migrated", Name: "已迁移", Status: "skipped", Detail: "项目已完成迁移"})
 		if m.opts.RegisterJobs != nil {
 			m.opts.RegisterJobs(project.ID, project.Root)
@@ -178,7 +177,6 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 		_ = m.removeLog(project.ID)
 	}
 
-	profile.CodeGraph.Enabled = true
 	if err := knowledgesync.SaveProfile(project.Root, profile); err != nil {
 		rollback()
 		return fail(MigrateStep{ID: "settings", Name: "写入配置", Status: "failed", Detail: boundedText(err.Error(), 300)}, err)
@@ -191,15 +189,15 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 	}
 	result.Steps = append(result.Steps, MigrateStep{ID: "templates", Name: "写入 agent 配置与规则", Status: "ok", Detail: "opencode、Codex、Claude Code 配置已写入"})
 
-	if m.opts.EnsureCodeGraph != nil {
-		if err := m.opts.EnsureCodeGraph(ctx, project.Root); err != nil {
-			rollback()
-			return fail(MigrateStep{ID: "codegraph", Name: "确保 CodeGraph", Status: "failed", Detail: boundedText(err.Error(), 300)}, err)
-		}
-		result.Steps = append(result.Steps, MigrateStep{ID: "codegraph", Name: "确保 CodeGraph", Status: "ok", Detail: ".codegraph 已就绪"})
-	} else {
-		result.Steps = append(result.Steps, MigrateStep{ID: "codegraph", Name: "确保 CodeGraph", Status: "skipped", Detail: "未配置 CodeGraph 执行器"})
+	integrationSteps, err := m.InstallIntegration(ctx, project.Root)
+	if err != nil {
+		rollback()
+		failed := integrationSteps[len(integrationSteps)-1]
+		result.Steps = append(result.Steps, integrationSteps[:len(integrationSteps)-1]...)
+		return fail(failed, err)
 	}
+	result.Steps = append(result.Steps, integrationSteps...)
+	result.Steps = append(result.Steps, removeRetiredRoutingRule(project.Root))
 
 	if err := m.buildGraph(ctx, project.Root); err != nil {
 		rollback()
@@ -207,13 +205,12 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 	}
 	result.Steps = append(result.Steps, MigrateStep{ID: "graph", Name: "首次建图", Status: "ok", Detail: "graphify-out/graph.json 已生成"})
 
-	profile.Migration.Version = 1
-	profile.CodeGraph.Enabled = true
+	profile.Migration.Version = knowledgesync.CurrentMigrationVersion
 	if err := knowledgesync.SaveProfile(project.Root, profile); err != nil {
 		rollback()
 		return fail(MigrateStep{ID: "marker", Name: "写入迁移标记", Status: "failed", Detail: boundedText(err.Error(), 300)}, err)
 	}
-	result.Steps = append(result.Steps, MigrateStep{ID: "marker", Name: "写入迁移标记", Status: "ok", Detail: "migration.version=1"})
+	result.Steps = append(result.Steps, MigrateStep{ID: "marker", Name: "写入迁移标记", Status: "ok", Detail: fmt.Sprintf("migration.version=%d", knowledgesync.CurrentMigrationVersion)})
 	_ = m.removeLog(project.ID)
 
 	if m.opts.RegisterJobs != nil {
@@ -231,6 +228,15 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 		} else {
 			result.MapJob = &MapJobRef{JobID: jobID}
 			result.Steps = append(result.Steps, MigrateStep{ID: "map", Name: "生成地图", Status: "queued", Detail: "地图生成任务已启动"})
+		}
+	}
+
+	// The CodeGraph index cannot be restored once deleted, so it goes last, after every step that
+	// could still fail and roll the migration back. A failure here is reported, not fatal.
+	if cleanup, existed := removeRetiredCodeGraphIndex(project.Root); existed {
+		result.Steps = append(result.Steps, cleanup)
+		if cleanup.Status == "failed" {
+			historyEntry.Reason = "codegraph cleanup failed: " + cleanup.Detail
 		}
 	}
 

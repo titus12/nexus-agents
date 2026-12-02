@@ -102,7 +102,7 @@ func PreviewTemplateInitialization(input TemplateInitializationInput) (TemplateI
 			preview.Summary.Protected++
 			continue
 		}
-		// opencode.json is always merged so both structure tools are enabled without
+		// opencode.json is always merged so the graphify server is enabled without
 		// replacing other user entries.
 		if relativePath == "opencode.json" {
 			openCodeWrite, err := templateInitializationOpenCodeWrite(targetPath)
@@ -363,7 +363,6 @@ AGENTS.md
 .opencode/
 opencode.json
 .mcp.json
-.codegraph/
 graphify-out/
 
 # Generated/shared KnowledgeBase configuration
@@ -372,15 +371,6 @@ KnowledgeBase/*
 !KnowledgeBase/project/
 !KnowledgeBase/project/**
 # <<< Nexus Agents AI configuration <<<
-`
-
-const nexusCodeGraphMCPBlock = `# >>> Nexus CodeGraph MCP >>>
-[mcp_servers.codegraph]
-command = "codegraph"
-args = ["serve", "--mcp"]
-startup_timeout_sec = 30
-tool_timeout_sec = 60
-# <<< Nexus CodeGraph MCP <<<
 `
 
 const nexusGraphifyMCPBlock = `# >>> Nexus Graphify MCP >>>
@@ -392,6 +382,8 @@ tool_timeout_sec = 60
 # <<< Nexus Graphify MCP <<<
 `
 
+// The CodeGraph markers identify blocks written by earlier Nexus versions. They are only
+// removed on merge and are never written again.
 const (
 	codexCodeGraphBegin = "# >>> Nexus CodeGraph MCP >>>"
 	codexCodeGraphEnd   = "# <<< Nexus CodeGraph MCP <<<"
@@ -404,7 +396,7 @@ func templateInitializationGitignoreBlock() string {
 }
 
 func templateInitializationCodexBlock() string {
-	return nexusCodeGraphMCPBlock + nexusGraphifyMCPBlock
+	return nexusGraphifyMCPBlock
 }
 
 func templateInitializationGitignoreWrite(targetRoot string) (TemplateInitializationWrite, error) {
@@ -510,7 +502,7 @@ func templateInitializationCodexConfigWrite(targetRoot string) (TemplateInitiali
 			Reason:       "Refreshes the managed structure MCP configuration without replacing other project settings.",
 		}, nil
 	}
-	for _, provider := range []string{"codegraph", "graphify"} {
+	for _, provider := range []string{"graphify"} {
 		table := "[mcp_servers." + provider + "]"
 		if strings.Contains(text, table) || strings.Contains(text, `[mcp_servers."`+provider+`"]`) {
 			return TemplateInitializationWrite{
@@ -568,7 +560,7 @@ func templateInitializationOpenCodeWrite(targetRoot string) (TemplateInitializat
 		return TemplateInitializationWrite{
 			RelativePath: "opencode.json",
 			Action:       "create",
-			Reason:       "Creates the project-scoped MCP configuration with both structure tools.",
+			Reason:       "Creates the project-scoped MCP configuration with the graphify server.",
 		}, nil
 	}
 	if err != nil {
@@ -582,13 +574,13 @@ func templateInitializationOpenCodeWrite(targetRoot string) (TemplateInitializat
 		return TemplateInitializationWrite{
 			RelativePath: "opencode.json",
 			Action:       "unchanged",
-			Reason:       "The project MCP configuration already enables both structure tools.",
+			Reason:       "The project MCP configuration already enables graphify.",
 		}, nil
 	}
 	return TemplateInitializationWrite{
 		RelativePath: "opencode.json",
 		Action:       "update",
-		Reason:       "Enables both structure MCP servers while preserving other OpenCode settings.",
+		Reason:       "Enables the graphify MCP server and removes the retired CodeGraph entry while preserving other OpenCode settings.",
 	}, nil
 }
 
@@ -618,13 +610,9 @@ func openCodeContent(base []byte) ([]byte, error) {
 	if mcp == nil {
 		mcp = map[string]any{}
 	}
-	codeGraph, _ := mcp["codegraph"].(map[string]any)
-	if codeGraph == nil {
-		codeGraph = map[string]any{
-			"type": "local", "command": []string{"codegraph", "serve", "--mcp"}, "timeout": 30000,
-		}
+	if codeGraph, ok := mcp["codegraph"].(map[string]any); ok && stringListEquals(codeGraph["command"], "codegraph", "serve", "--mcp") {
+		delete(mcp, "codegraph")
 	}
-	codeGraph["enabled"] = true
 	graphify, _ := mcp["graphify"].(map[string]any)
 	if graphify == nil {
 		graphify = map[string]any{
@@ -632,7 +620,6 @@ func openCodeContent(base []byte) ([]byte, error) {
 		}
 	}
 	graphify["enabled"] = true
-	mcp["codegraph"] = codeGraph
 	mcp["graphify"] = graphify
 	document["mcp"] = mcp
 	merged, err := json.MarshalIndent(document, "", "  ")
@@ -669,13 +656,13 @@ func templateInitializationMCPWrite(targetRoot string) (TemplateInitializationWr
 		return TemplateInitializationWrite{
 			RelativePath: templateMCPRelativePath,
 			Action:       "unchanged",
-			Reason:       "The project MCP configuration already contains both structure tools.",
+			Reason:       "The project MCP configuration already contains the graphify server.",
 		}, nil
 	}
 	return TemplateInitializationWrite{
 		RelativePath: templateMCPRelativePath,
 		Action:       "update",
-		Reason:       "Adds the missing structure MCP servers while preserving other project settings.",
+		Reason:       "Adds the graphify MCP server and removes the retired CodeGraph entry while preserving other project settings.",
 	}, nil
 }
 
@@ -700,11 +687,8 @@ func mergedMCPContent(base []byte) ([]byte, error) {
 	if servers == nil {
 		servers = map[string]any{}
 	}
-	if _, ok := servers["codegraph"]; !ok {
-		servers["codegraph"] = map[string]any{
-			"command": "codegraph",
-			"args":    []string{"serve", "--mcp"},
-		}
+	if codeGraph, ok := servers["codegraph"].(map[string]any); ok && codeGraph["command"] == "codegraph" && stringListEquals(codeGraph["args"], "serve", "--mcp") {
+		delete(servers, "codegraph")
 	}
 	if _, ok := servers["graphify"]; !ok {
 		servers["graphify"] = map[string]any{
@@ -718,6 +702,22 @@ func mergedMCPContent(base []byte) ([]byte, error) {
 		return nil, err
 	}
 	return append(merged, '\n'), nil
+}
+
+// stringListEquals reports whether value is a JSON string list equal to want. It is used to
+// recognize the CodeGraph server definition earlier Nexus versions wrote; any other definition
+// is the user's own configuration and is left alone.
+func stringListEquals(value any, want ...string) bool {
+	items, ok := value.([]any)
+	if !ok || len(items) != len(want) {
+		return false
+	}
+	for index, item := range items {
+		if text, ok := item.(string); !ok || text != want[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func validateTemplateInitializationInput(input TemplateInitializationInput) (string, string, error) {
@@ -777,7 +777,6 @@ func includeTemplateInitializationPath(relativePath string, projectType string) 
 		strings.HasPrefix(relativePath, ".agents/skills/nexus-") ||
 		strings.HasPrefix(relativePath, ".claude/rules/01-communication.md") ||
 		relativePath == ".claude/rules/coding.md" ||
-		relativePath == ".claude/rules/structure-query-routing.md" ||
 		strings.HasPrefix(relativePath, ".claude/rules/test-driven-change.md") ||
 		strings.HasPrefix(relativePath, ".claude/rules/knowledge-retrieval.md") ||
 		strings.HasPrefix(relativePath, ".opencode/commands/") {
@@ -798,7 +797,8 @@ func projectTypeSpecificTemplatePath(relativePath string, projectType string) bo
 		return strings.HasPrefix(relativePath, ".claude/rules/go-") ||
 			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/")
 	case TemplateProjectTypeUnity:
-		return strings.HasPrefix(relativePath, ".claude/rules/unity-") ||
+		return relativePath == ".graphifyignore" ||
+			strings.HasPrefix(relativePath, ".claude/rules/unity-") ||
 			strings.HasPrefix(relativePath, ".claude/skills/review-feedback/")
 	case TemplateProjectTypeDotNet:
 		return strings.HasPrefix(relativePath, ".claude/rules/dotnet-") ||

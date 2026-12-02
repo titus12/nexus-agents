@@ -17,6 +17,8 @@ import (
 	"nexus-agents/internal/projectjobs"
 )
 
+const fakeGraphifyHook = "#!/bin/sh\n# graphify-hook-start\ngraphify update .\n# graphify-hook-end\n"
+
 type fakeMigrationRunner struct {
 	mu                sync.Mutex
 	missing           map[string]bool
@@ -25,11 +27,87 @@ type fakeMigrationRunner struct {
 	graphifyBuildFail bool
 	createGraph       bool
 	gitRepository     bool
+	// integrationFail names the graphify installer ("opencode install") that fails after
+	// the installers before it already wrote their files.
+	integrationFail string
+	calls           []string
+}
+
+func (r *fakeMigrationRunner) called(command string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, call := range r.calls {
+		if call == command {
+			count++
+		}
+	}
+	return count
+}
+
+// installFiles reproduces the files graphify's official installers write, so rollback tests
+// observe real file effects instead of a stubbed success.
+func (r *fakeMigrationRunner) installFiles(dir, installer string) error {
+	write := func(relative, content string) error {
+		target := filepath.Join(dir, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, []byte(content), 0o644)
+	}
+	addSection := func(relative string) error {
+		existing, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relative)))
+		if strings.Contains(string(existing), "## graphify") {
+			return nil
+		}
+		return write(relative, string(existing)+"\n## graphify\n\nUse the graph.\n")
+	}
+	// graphify's claude installer writes to the file Claude Code actually reads: an existing
+	// CLAUDE.md or .claude/CLAUDE.md wins, and AGENTS.md is the fallback.
+	claudeInstructions := func() string {
+		for _, relative := range []string{"CLAUDE.md", ".claude/CLAUDE.md"} {
+			if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(relative))); err == nil {
+				return relative
+			}
+		}
+		return "AGENTS.md"
+	}
+	switch installer {
+	case "claude install":
+		if err := addSection(claudeInstructions()); err != nil {
+			return err
+		}
+		return write(".claude/settings.json", "{\"hooks\":{}}\n")
+	case "codex install":
+		if err := addSection("AGENTS.md"); err != nil {
+			return err
+		}
+		return write(".codex/hooks.json", "{\"hooks\":{}}\n")
+	case "opencode install":
+		if err := addSection("AGENTS.md"); err != nil {
+			return err
+		}
+		return write(".opencode/plugins/graphify.js", "// graphify OpenCode plugin\n")
+	case "hook install":
+		if err := write(".gitattributes", "graphify-out/graph.json merge=graphify\n"); err != nil {
+			return err
+		}
+		return write(".git/hooks/post-commit", fakeGraphifyHook)
+	case "hook uninstall":
+		for _, relative := range []string{".gitattributes", ".git/hooks/post-commit"} {
+			if err := os.Remove(filepath.Join(dir, filepath.FromSlash(relative))); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		return nil
+	}
+	return errors.New("unexpected graphify command " + installer)
 }
 
 func (r *fakeMigrationRunner) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.calls = append(r.calls, strings.TrimSpace(name+" "+strings.Join(args, " ")))
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -45,6 +123,16 @@ func (r *fakeMigrationRunner) Run(ctx context.Context, dir, name string, args ..
 		}
 		if len(args) > 0 && args[0] == "--version" {
 			return []byte("graphify 0.9.123"), nil
+		}
+		if len(args) > 0 && args[0] != "update" {
+			command := strings.Join(args, " ")
+			if r.integrationFail == command {
+				return []byte("boom"), errors.New("injected " + command + " failure")
+			}
+			if err := r.installFiles(dir, command); err != nil {
+				return nil, err
+			}
+			return []byte("installed"), nil
 		}
 		if r.graphifyBuildFail {
 			return nil, errors.New("graphify update failed")
@@ -69,11 +157,6 @@ func (r *fakeMigrationRunner) Run(ctx context.Context, dir, name string, args ..
 			return []byte("mcp not installed"), errors.New("exit status 1")
 		}
 		return []byte("usage"), errors.New("exit status 2")
-	case "codegraph":
-		if r.missing["codegraph"] {
-			return nil, errors.New("codegraph not found")
-		}
-		return []byte("codegraph 1.0.0"), nil
 	default:
 		return nil, errors.New("unexpected command " + name)
 	}
@@ -164,7 +247,6 @@ func TestPreflight(t *testing.T) {
 		{name: "graphify-missing", setup: func(r *fakeMigrationRunner) { r.missing = map[string]bool{"graphify": true} }, itemID: "graphify"},
 		{name: "python-too-old", setup: func(r *fakeMigrationRunner) { r.pythonVersion = "3.10.2" }, itemID: "graphify"},
 		{name: "mcp-missing", setup: func(r *fakeMigrationRunner) { r.mcpMissing = true }, itemID: "graphify-mcp"},
-		{name: "codegraph-missing", setup: func(r *fakeMigrationRunner) { r.missing = map[string]bool{"codegraph": true} }, itemID: "codegraph"},
 		{name: "not-git", setup: func(r *fakeMigrationRunner) { r.gitRepository = false }, itemID: "git-repository"},
 	}
 	for _, testCase := range cases {
@@ -199,6 +281,20 @@ func TestPreflight(t *testing.T) {
 		})
 	}
 
+	t.Run("codegraph-is-not-checked", func(t *testing.T) {
+		runner := newFakeRunner()
+		migrator := newTestMigrator(t, runner, t.TempDir(), nil)
+		report := migrator.Preflight(context.Background(), ProjectRef{ID: "p1", Root: root})
+		for _, item := range report.Items {
+			if item.ID == "codegraph" {
+				t.Fatalf("CodeGraph is retired and must not be a preflight item: %#v", item)
+			}
+		}
+		if runner.called("codegraph --version") != 0 {
+			t.Fatalf("preflight must not run codegraph: %v", runner.calls)
+		}
+	})
+
 	t.Run("generator-not-configured", func(t *testing.T) {
 		migrator := newTestMigrator(t, newFakeRunner(), t.TempDir(), func(options *MigratorOptions) {
 			options.GeneratorConfigured = func() bool { return false }
@@ -225,31 +321,52 @@ func TestMigrateGoProject(t *testing.T) {
 	stateDir := t.TempDir()
 	var registered, mapJobs int
 	history := projectjobs.NewHistory(t.TempDir())
+	runner := newFakeRunner()
 	migrator := NewMigrator(MigratorOptions{
-		Runner:              newFakeRunner(),
+		Runner:              runner,
 		StateDir:            stateDir,
 		History:             history,
 		GeneratorConfigured: func() bool { return true },
-		EnsureCodeGraph: func(ctx context.Context, root string) error {
-			return os.MkdirAll(filepath.Join(root, ".codegraph"), 0o755)
-		},
-		RegisterJobs: func(projectID, root string) { registered++ },
-		StartMapJob:  func(ctx context.Context, projectID, root string) (string, error) { mapJobs++; return "map-job-1", nil },
+		RegisterJobs:        func(projectID, root string) { registered++ },
+		StartMapJob:         func(ctx context.Context, projectID, root string) (string, error) { mapJobs++; return "map-job-1", nil },
 	})
 	result, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	for _, relative := range []string{
-		"KnowledgeBase/Setting.yaml", "opencode.json", ".codex/config.toml", ".mcp.json",
-		".claude/rules/structure-query-routing.md", ".gitignore", "graphify-out/graph.json", ".codegraph",
+		"KnowledgeBase/Setting.yaml", "opencode.json", ".codex/config.toml", ".mcp.json", ".gitignore",
+		"graphify-out/graph.json",
+		// graphify's official integration for the three assistants, plus the git hooks.
+		"AGENTS.md", ".claude/settings.json", ".codex/hooks.json", ".opencode/plugins/graphify.js",
+		".gitattributes", ".git/hooks/post-commit",
 	} {
 		if _, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(relative))); statErr != nil {
 			t.Fatalf("migration did not create %s: %v", relative, statErr)
 		}
 	}
+	if _, statErr := os.Stat(filepath.Join(root, ".claude", "rules", "structure-query-routing.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("the retired routing rule must not be written, err=%v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, ".codegraph")); !os.IsNotExist(statErr) {
+		t.Fatalf("migration must not create .codegraph, err=%v", statErr)
+	}
+	for _, command := range []string{"graphify claude install", "graphify codex install", "graphify opencode install", "graphify hook install"} {
+		if runner.called(command) != 1 {
+			t.Fatalf("%q ran %d times, calls=%v", command, runner.called(command), runner.calls)
+		}
+	}
+	steps := map[string]string{}
+	for _, step := range result.Steps {
+		steps[step.ID] = step.Status
+	}
+	for _, id := range []string{"integration-claude", "integration-codex", "integration-opencode", "integration-git-hooks"} {
+		if steps[id] != "ok" {
+			t.Fatalf("step %s = %q, steps=%#v", id, steps[id], result.Steps)
+		}
+	}
 	profile, err := knowledgesync.LoadProfile(root)
-	if err != nil || profile.Migration.Version != 1 {
+	if err != nil || profile.Migration.Version != knowledgesync.CurrentMigrationVersion {
 		t.Fatalf("migration marker = %#v err=%v", profile.Migration, err)
 	}
 	if registered != 1 || mapJobs != 1 || result.MapJob == nil || result.MapJob.JobID != "map-job-1" {
@@ -268,11 +385,15 @@ func TestMigrateGoProject(t *testing.T) {
 	}
 
 	before := snapshotTree(t, root)
+	installs := runner.called("graphify claude install")
 	if _, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root}); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 	if after := snapshotTree(t, root); !sameTree(before, after) {
 		t.Fatalf("repeated migration changed files")
+	}
+	if runner.called("graphify claude install") != installs {
+		t.Fatalf("an already migrated project must not reinstall the integration: %v", runner.calls)
 	}
 }
 
@@ -289,8 +410,11 @@ func writeMigrationFile(t *testing.T, root, relative, content string) {
 
 func TestMigrateRollback(t *testing.T) {
 	cases := []struct {
-		name      string
-		configure func(*MigratorOptions, *fakeMigrationRunner)
+		name string
+		// wantHookUninstall is whether rollback must run `graphify hook uninstall`: only when the
+		// hooks were installed by this migration before the failure.
+		wantHookUninstall bool
+		configure         func(*MigratorOptions, *fakeMigrationRunner)
 	}{
 		{name: "template-failure", configure: func(options *MigratorOptions, runner *fakeMigrationRunner) {
 			options.ApplyInit = func(input catalog.TemplateInitializationInput) (catalog.TemplateInitializationResult, error) {
@@ -301,12 +425,13 @@ func TestMigrateRollback(t *testing.T) {
 				return result, errors.New("injected template failure")
 			}
 		}},
-		{name: "codegraph-failure", configure: func(options *MigratorOptions, runner *fakeMigrationRunner) {
-			options.EnsureCodeGraph = func(ctx context.Context, root string) error {
-				return errors.New("injected codegraph failure")
-			}
+		{name: "integration-failure", configure: func(options *MigratorOptions, runner *fakeMigrationRunner) {
+			runner.integrationFail = "opencode install"
 		}},
-		{name: "graph-failure", configure: func(options *MigratorOptions, runner *fakeMigrationRunner) {
+		{name: "git-hook-failure", configure: func(options *MigratorOptions, runner *fakeMigrationRunner) {
+			runner.integrationFail = "hook install"
+		}},
+		{name: "graph-failure", wantHookUninstall: true, configure: func(options *MigratorOptions, runner *fakeMigrationRunner) {
 			runner.graphifyBuildFail = true
 		}},
 	}
@@ -320,9 +445,6 @@ func TestMigrateRollback(t *testing.T) {
 			runner := newFakeRunner()
 			var registered, mapJobs int
 			migrator := newTestMigrator(t, runner, t.TempDir(), func(options *MigratorOptions) {
-				options.EnsureCodeGraph = func(ctx context.Context, root string) error {
-					return os.MkdirAll(filepath.Join(root, ".codegraph"), 0o755)
-				}
 				options.RegisterJobs = func(projectID, root string) { registered++ }
 				options.StartMapJob = func(ctx context.Context, projectID, root string) (string, error) { mapJobs++; return "id", nil }
 				testCase.configure(options, runner)
@@ -332,6 +454,12 @@ func TestMigrateRollback(t *testing.T) {
 			}
 			if after := snapshotTree(t, root); !sameTree(before, after) {
 				t.Fatalf("rollback did not restore the project tree:\nbefore=%#v\nafter=%#v", before, after)
+			}
+			if knowledgesync.GraphifyGitHooksInstalled(root) {
+				t.Fatalf("rollback left graphify git hooks installed")
+			}
+			if got := runner.called("graphify hook uninstall"); (got == 1) != testCase.wantHookUninstall || got > 1 {
+				t.Fatalf("graphify hook uninstall ran %d times, want installed=%v; calls=%v", got, testCase.wantHookUninstall, runner.calls)
 			}
 			if registered != 0 || mapJobs != 0 {
 				t.Fatalf("failed migration registered jobs: registered=%d mapJobs=%d", registered, mapJobs)
@@ -345,10 +473,13 @@ func TestMigrateRollback(t *testing.T) {
 	t.Run("old-project-keeps-existing-artifacts", func(t *testing.T) {
 		root := initMigrationProject(t)
 		profile := knowledgesync.DefaultProfile()
+		profile.Migration.Version = 1
 		if err := knowledgesync.SaveProfile(root, profile); err != nil {
 			t.Fatal(err)
 		}
 		writeMigrationFile(t, root, "opencode.json", `{"theme":"custom"}`)
+		writeMigrationFile(t, root, "AGENTS.md", "# Project guide\n")
+		writeMigrationFile(t, root, ".claude/settings.json", `{"permissions":{"allow":["Bash(ls)"]}}`)
 		writeMigrationFile(t, root, ".codegraph/index.txt", "prebuilt")
 		writeMigrationFile(t, root, "src/a.go", "package src\n\nfunc A() {}\n")
 		runGit(t, root, "add", "-A")
@@ -356,14 +487,48 @@ func TestMigrateRollback(t *testing.T) {
 		before := snapshotTree(t, root)
 		runner := newFakeRunner()
 		runner.graphifyBuildFail = true
-		migrator := newTestMigrator(t, runner, t.TempDir(), func(options *MigratorOptions) {
-			options.EnsureCodeGraph = func(ctx context.Context, root string) error { return nil }
-		})
+		migrator := newTestMigrator(t, runner, t.TempDir(), nil)
 		if _, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root}); err == nil {
 			t.Fatal("expected migration failure")
 		}
 		if after := snapshotTree(t, root); !sameTree(before, after) {
 			t.Fatalf("existing project was not restored:\nbefore=%#v\nafter=%#v", before, after)
+		}
+	})
+
+	t.Run("existing-claude-instructions-are-restored", func(t *testing.T) {
+		root := initMigrationProject(t)
+		writeMigrationFile(t, root, "CLAUDE.md", "# Project rules\n\nKeep this line.\n")
+		writeMigrationFile(t, root, "src/a.go", "package src\n\nfunc A() {}\n")
+		runGit(t, root, "add", "-A")
+		runGit(t, root, "commit", "-m", "base")
+		before := snapshotTree(t, root)
+		runner := newFakeRunner()
+		runner.integrationFail = "opencode install"
+		migrator := newTestMigrator(t, runner, t.TempDir(), nil)
+		if _, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root}); err == nil {
+			t.Fatal("expected migration failure")
+		}
+		if after := snapshotTree(t, root); !sameTree(before, after) {
+			t.Fatalf("existing CLAUDE.md was not restored:\nbefore=%#v\nafter=%#v", before, after)
+		}
+	})
+
+	t.Run("hooks-installed-before-are-kept", func(t *testing.T) {
+		root := initMigrationProject(t)
+		writeMigrationFile(t, root, ".git/hooks/post-commit", fakeGraphifyHook)
+		writeMigrationFile(t, root, "src/a.go", "package src\n\nfunc A() {}\n")
+		runner := newFakeRunner()
+		runner.graphifyBuildFail = true
+		migrator := newTestMigrator(t, runner, t.TempDir(), nil)
+		if _, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root}); err == nil {
+			t.Fatal("expected migration failure")
+		}
+		if !knowledgesync.GraphifyGitHooksInstalled(root) {
+			t.Fatal("a failed migration must not uninstall hooks that were already installed")
+		}
+		if runner.called("graphify hook uninstall") != 0 {
+			t.Fatalf("hook uninstall ran for pre-existing hooks: %v", runner.calls)
 		}
 	})
 
@@ -388,13 +553,116 @@ func TestMigrateRollback(t *testing.T) {
 		}
 		writeMigrationFile(t, root, "KnowledgeBase/Setting.yaml", "version: 1\n")
 		writeMigrationFile(t, root, ".mcp.json", "{\"mcpServers\":{}}\n")
+		writeMigrationFile(t, root, "AGENTS.md", "## graphify\n")
+		writeMigrationFile(t, root, ".claude/settings.json", "{}\n")
+		writeMigrationFile(t, root, ".claude/settings.json.graphify-bak", "{}\n")
+		writeMigrationFile(t, root, ".gitattributes", "graphify-out/graph.json merge=graphify\n")
+		writeMigrationFile(t, root, ".git/hooks/post-commit", fakeGraphifyHook)
 		if err := migrator.RecoverPending("p1", root); err != nil {
 			t.Fatal(err)
 		}
 		if after := snapshotTree(t, root); !sameTree(before, after) {
 			t.Fatalf("crash recovery did not restore the project:\nbefore=%#v\nafter=%#v", before, after)
 		}
+		if knowledgesync.GraphifyGitHooksInstalled(root) {
+			t.Fatal("crash recovery left graphify git hooks installed")
+		}
 	})
+}
+
+// A project migrated by the CodeGraph-era version (migration.version 1) is upgraded in place:
+// the retired CodeGraph configuration and index are removed and the official integration installed.
+func TestMigrateUpgradesCodeGraphEraProject(t *testing.T) {
+	root := initMigrationProject(t)
+	profile := knowledgesync.DefaultProfile()
+	profile.Migration.Version = 1
+	if err := knowledgesync.SaveProfile(root, profile); err != nil {
+		t.Fatal(err)
+	}
+	writeMigrationFile(t, root, "graphify-out/graph.json", "{}\n")
+	writeMigrationFile(t, root, ".codegraph/index.txt", "prebuilt")
+	writeMigrationFile(t, root, ".mcp.json", `{"mcpServers":{`+
+		`"codegraph":{"command":"codegraph","args":["serve","--mcp"]},`+
+		`"graphify":{"command":"graphify-mcp","args":["--graph","graphify-out/graph.json"]}}}`)
+	writeMigrationFile(t, root, "opencode.json", `{"theme":"custom","mcp":{`+
+		`"codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"enabled":true,"timeout":30000}}}`)
+	writeMigrationFile(t, root, ".codex/config.toml", "# >>> Nexus CodeGraph MCP >>>\n[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\n# <<< Nexus CodeGraph MCP <<<\n")
+	writeMigrationFile(t, root, "src/a.go", "package src\n\nfunc A() {}\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-m", "base")
+
+	runner := newFakeRunner()
+	migrator := newTestMigrator(t, runner, t.TempDir(), nil)
+	result, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root})
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	for _, step := range result.Steps {
+		if step.ID == "already-migrated" {
+			t.Fatalf("a version 1 project must be upgraded, not skipped: %#v", result.Steps)
+		}
+	}
+	profileAfter, err := knowledgesync.LoadProfile(root)
+	if err != nil || profileAfter.Migration.Version != knowledgesync.CurrentMigrationVersion {
+		t.Fatalf("migration marker = %#v err=%v", profileAfter.Migration, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, ".codegraph")); !os.IsNotExist(statErr) {
+		t.Fatalf(".codegraph must be removed by the upgrade, err=%v", statErr)
+	}
+	for _, relative := range []string{".mcp.json", "opencode.json", ".codex/config.toml"} {
+		data, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if strings.Contains(strings.ToLower(string(data)), "codegraph") {
+			t.Fatalf("%s still configures CodeGraph:\n%s", relative, data)
+		}
+		if relative != ".codex/config.toml" && !strings.Contains(string(data), "graphify") {
+			t.Fatalf("%s lost the graphify server:\n%s", relative, data)
+		}
+	}
+	if runner.called("graphify claude install") != 1 || !knowledgesync.GraphifyGitHooksInstalled(root) {
+		t.Fatalf("the official integration was not installed: %v", runner.calls)
+	}
+	// The index is only deleted after every other step succeeded.
+	last := result.Steps[len(result.Steps)-1]
+	if last.ID != "codegraph-cleanup" || last.Status != "ok" {
+		t.Fatalf("the last step must be the CodeGraph cleanup, steps=%#v", result.Steps)
+	}
+}
+
+func TestMigrateRetiredRoutingRule(t *testing.T) {
+	cases := []struct {
+		name     string
+		content  string
+		wantKept bool
+	}{
+		{name: "nexus-template-rule-is-removed", content: "# 结构查询路由\n\n查调用方、影响面、接口实现时，先按下面的顺序使用结构工具。\n"},
+		{name: "project-owned-rule-is-kept", content: "# 代码结构查询路由\n\n本项目自己的规则。\n", wantKept: true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := initMigrationProject(t)
+			writeMigrationFile(t, root, ".claude/rules/structure-query-routing.md", testCase.content)
+			writeMigrationFile(t, root, "src/a.go", "package src\n\nfunc A() {}\n")
+			runGit(t, root, "add", "-A")
+			runGit(t, root, "commit", "-m", "base")
+			migrator := newTestMigrator(t, newFakeRunner(), t.TempDir(), nil)
+			if _, err := migrator.Migrate(context.Background(), ProjectRef{ID: "p1", Root: root}); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(root, ".claude", "rules", "structure-query-routing.md"))
+			if testCase.wantKept {
+				if err != nil || string(data) != testCase.content {
+					t.Fatalf("a rule the project owns must be left alone, data=%q err=%v", data, err)
+				}
+				return
+			}
+			if !os.IsNotExist(err) {
+				t.Fatalf("the retired Nexus routing rule must be removed, err=%v", err)
+			}
+		})
+	}
 }
 
 func TestMigrateMapFailureKeepsResult(t *testing.T) {
@@ -412,9 +680,6 @@ func TestMigrateMapFailureKeepsResult(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = service.Close() })
 	migrator := newTestMigrator(t, newFakeRunner(), t.TempDir(), func(options *MigratorOptions) {
-		options.EnsureCodeGraph = func(ctx context.Context, root string) error {
-			return os.MkdirAll(filepath.Join(root, ".codegraph"), 0o755)
-		}
 		options.StartMapJob = func(ctx context.Context, projectID, root string) (string, error) {
 			ref, err := service.RegenerateMap(ctx, knowledgesync.ProjectRequest{ProjectID: projectID, ProjectRoot: root})
 			if err != nil {

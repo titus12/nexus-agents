@@ -3,7 +3,6 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -273,55 +272,6 @@ func TestProjectImportAndDeleteEndpoints(t *testing.T) {
 	missingResponse := requestJSON(t, server, http.MethodGet, "/api/projects/imported-game", "")
 	if missingResponse.Code != http.StatusNotFound {
 		t.Fatalf("expected deleted project to return 404, got %d", missingResponse.Code)
-	}
-}
-
-func TestProjectCodeGraphEnsureEndpoint(t *testing.T) {
-	root := t.TempDir()
-	store := catalog.NewStore()
-	project, err := store.ImportProject(catalog.ProjectInput{Name: "codegraph-project", Path: root})
-	if err != nil {
-		t.Fatalf("import project: %v", err)
-	}
-
-	initialized := false
-	var calls []string
-	infrastructure := catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{
-		Runner: catalog.InfrastructureCommandRunnerFunc(func(name string, args ...string) (string, error) {
-			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
-			if name != "codegraph" {
-				return "", fmt.Errorf("unexpected command %s", name)
-			}
-			switch args[0] {
-			case "status":
-				return fmt.Sprintf(`{"initialized":%t,"version":"1.0.1","projectPath":%q,"indexPath":%q}`,
-					initialized, args[1], filepath.Join(args[1], ".codegraph")), nil
-			case "init":
-				initialized = true
-				return "initialized", nil
-			default:
-				return "", fmt.Errorf("unexpected CodeGraph action %s", args[0])
-			}
-		}),
-	})
-	server := newServer(store, infrastructure, codexrouter.NewService(codexrouter.DefaultConfig()))
-
-	response := requestJSON(t, server, http.MethodPost, "/api/projects/"+project.ID+"/codegraph/ensure", "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("expected CodeGraph ensure success, got %d: %s", response.Code, response.Body.String())
-	}
-	var setup catalog.CodeGraphSetup
-	decodeJSON(t, response, &setup)
-	if !setup.Initialized || setup.Action != "init" || setup.ProjectPath != root {
-		t.Fatalf("unexpected CodeGraph setup: %#v", setup)
-	}
-	wantCalls := []string{
-		"codegraph status " + root + " --json",
-		"codegraph init " + root,
-		"codegraph status " + root + " --json",
-	}
-	if strings.Join(calls, "\n") != strings.Join(wantCalls, "\n") {
-		t.Fatalf("CodeGraph calls = %#v, want %#v", calls, wantCalls)
 	}
 }
 
@@ -895,17 +845,14 @@ func TestInfrastructureEndpoint(t *testing.T) {
 	}
 	getJSON(t, server, "/api/infrastructure", &items)
 
-	if len(items) != 3 {
-		t.Fatalf("expected exactly 3 infrastructure items, got %#v", items)
+	if len(items) != 2 {
+		t.Fatalf("expected exactly 2 infrastructure items, got %#v", items)
 	}
 	if items[0].ID != "rtk" || items[0].GitHubURL != "https://github.com/rtk-ai/rtk" {
 		t.Fatalf("expected first infrastructure item to be RTK with GitHub URL, got %#v", items[0])
 	}
-	if items[1].ID != "codegraph" || items[1].GitHubURL != "https://github.com/colbymchenry/codegraph" {
-		t.Fatalf("expected second infrastructure item to be Codegraph with GitHub URL, got %#v", items[1])
-	}
-	if items[2].ID != "openwiki" || items[2].InstallCommand != "npm install --global openwiki@0.3.3" {
-		t.Fatalf("expected pinned OpenWiki infrastructure metadata, got %#v", items[2])
+	if items[1].ID != "openwiki" || items[1].InstallCommand != "npm install --global openwiki@0.3.3" {
+		t.Fatalf("expected pinned OpenWiki infrastructure metadata, got %#v", items[1])
 	}
 	for _, item := range items {
 		if item.Name == "" || item.Kind == "" || item.Status == "" || item.InstallCommand == "" || len(item.CommonCommands) == 0 {
@@ -996,60 +943,24 @@ func TestInfrastructureInstallUsesAllowlistedThirdPartyCommand(t *testing.T) {
 	}
 }
 
-func TestInfrastructureCheckAndCodegraphUpdateEndpoints(t *testing.T) {
+// CodeGraph is retired: it is no longer an infrastructure item, so its check and update
+// endpoints must not run anything.
+func TestRetiredCodegraphInfrastructureEndpointsAreGone(t *testing.T) {
 	var calls []string
 	runner := catalog.InfrastructureCommandRunnerFunc(func(name string, args ...string) (string, error) {
-		call := strings.TrimSpace(name + " " + strings.Join(args, " "))
-		calls = append(calls, call)
-		switch call {
-		case "codegraph --version":
-			return "1.0.1\n", nil
-		case "codegraph upgrade --check":
-			return "Update available: 1.0.2\n", nil
-		case "codegraph upgrade":
-			return "Updated CodeGraph to 1.0.2\n", nil
-		default:
-			t.Fatalf("unexpected command: %s", call)
-			return "", nil
-		}
+		calls = append(calls, strings.TrimSpace(name+" "+strings.Join(args, " ")))
+		return "", nil
 	})
 	server := NewServerWithInfrastructureService(catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{Runner: runner}))
 
-	checkResponse := requestJSON(t, server, http.MethodPost, "/api/infrastructure/codegraph/check", "")
-	if checkResponse.Code != http.StatusOK {
-		t.Fatalf("expected codegraph check status 200, got %d", checkResponse.Code)
+	for _, action := range []string{"check", "update"} {
+		response := requestJSON(t, server, http.MethodPost, "/api/infrastructure/codegraph/"+action, "")
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("codegraph %s must be gone, got %d", action, response.Code)
+		}
 	}
-	var checked struct {
-		ID      string `json:"id"`
-		Version string `json:"version"`
-		Output  string `json:"output"`
-	}
-	decodeJSON(t, checkResponse, &checked)
-	if checked.ID != "codegraph" || checked.Version != "1.0.1" || !strings.Contains(checked.Output, "Update available") {
-		t.Fatalf("unexpected codegraph check result: %#v", checked)
-	}
-
-	updateResponse := requestJSON(t, server, http.MethodPost, "/api/infrastructure/codegraph/update", "")
-	if updateResponse.Code != http.StatusOK {
-		t.Fatalf("expected codegraph update status 200, got %d", updateResponse.Code)
-	}
-	var updated struct {
-		ID      string `json:"id"`
-		Version string `json:"version"`
-		Output  string `json:"output"`
-	}
-	decodeJSON(t, updateResponse, &updated)
-	if updated.ID != "codegraph" || updated.Version != "1.0.1" || !strings.Contains(updated.Output, "Updated CodeGraph") {
-		t.Fatalf("unexpected codegraph update result: %#v", updated)
-	}
-	wantCalls := []string{
-		"codegraph --version",
-		"codegraph upgrade --check",
-		"codegraph upgrade",
-		"codegraph --version",
-	}
-	if strings.Join(calls, "|") != strings.Join(wantCalls, "|") {
-		t.Fatalf("expected allowlisted codegraph calls %#v, got %#v", wantCalls, calls)
+	if len(calls) != 0 {
+		t.Fatalf("retired endpoints must not run commands, got %#v", calls)
 	}
 }
 
@@ -1675,43 +1586,5 @@ func TestUserSkillEndpointsInstallAndUninstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "demo")); !os.IsNotExist(err) {
 		t.Fatalf("expected claude copy removed, got %v", err)
-	}
-}
-
-func TestCodeGraphEnsureAllowsGraphifyProjects(t *testing.T) {
-	root := t.TempDir()
-	store := catalog.NewStore()
-	project, err := store.ImportProject(catalog.ProjectInput{Name: "graphify-project", Path: root})
-	if err != nil {
-		t.Fatalf("import project: %v", err)
-	}
-	if err := knowledgesync.SaveProfile(root, knowledgesync.DefaultProfile()); err != nil {
-		t.Fatalf("save profile: %v", err)
-	}
-	var calls []string
-	infrastructure := catalog.NewInfrastructureService(catalog.InfrastructureServiceOptions{
-		Runner: catalog.InfrastructureCommandRunnerFunc(func(name string, args ...string) (string, error) {
-			call := strings.Join(append([]string{name}, args...), " ")
-			calls = append(calls, call)
-			if strings.Join(args, " ") == "status "+root+" --json" {
-				status, _ := json.Marshal(map[string]any{"initialized": true, "projectPath": root, "indexPath": ".codegraph"})
-				return string(status), nil
-			}
-			return "", nil
-		}),
-	})
-	server := newServer(store, infrastructure, codexrouter.NewService(codexrouter.DefaultConfig()))
-	response := requestJSON(t, server, http.MethodPost, "/api/projects/"+project.ID+"/codegraph/ensure", "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("graphify project must allow CodeGraph ensure: status=%d body=%s", response.Code, response.Body.String())
-	}
-	foundSync := false
-	for _, call := range calls {
-		if strings.HasPrefix(call, "codegraph sync ") {
-			foundSync = true
-		}
-	}
-	if !foundSync {
-		t.Fatalf("CodeGraph sync did not run for a graphify project: %#v", calls)
 	}
 }

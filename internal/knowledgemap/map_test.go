@@ -174,6 +174,57 @@ func TestDomainIndexIsNotADomain(t *testing.T) {
 	}
 }
 
+// The Markdown body is what graph builders index: only headings become nodes, so every entry
+// title and every query must be a heading, and targets must stay readable as `path::symbol` lines.
+func TestSaveDomainRendersSearchableBody(t *testing.T) {
+	root := t.TempDir()
+	domain := Domain{
+		ID:          "billing",
+		Description: "账单入口",
+		Entries: []Entry{{
+			ID:         "refunds",
+			Title:      "退款流程",
+			Basis:      "abc123",
+			Queries:    []string{"退款怎么处理", "# 退款失败\n怎么排查"},
+			SearchText: []string{"退款处理链路"},
+			Targets: []Target{
+				{Kind: KindSource, Path: "src/billing/refund.go", Symbol: "Refunds.Apply", Purpose: "从这里开始", Hash: "h1"},
+				{Kind: KindSource, Path: "src/billing/refund_test.go", Purpose: "回归用例", Hash: "h2"},
+			},
+		}},
+	}
+	if err := SaveDomain(root, domain, ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "KnowledgeBase", "project", "domains", "billing", "index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	_, body, ok := strings.Cut(strings.TrimPrefix(text, "---\n"), "\n---\n")
+	if !ok {
+		t.Fatalf("frontmatter not closed:\n%s", text)
+	}
+	for _, want := range []string{
+		"## 退款流程\n",
+		"### 退款怎么处理\n",
+		"### 退款失败 怎么排查\n",
+		"- `src/billing/refund.go::Refunds.Apply` - 从这里开始\n",
+		"- `src/billing/refund_test.go` - 回归用例\n",
+		"退款处理链路",
+		"### 退款怎么处理\n\n- `src/billing/refund.go::Refunds.Apply` - 从这里开始\n",
+		"### 退款失败 怎么排查\n\n- `src/billing/refund.go::Refunds.Apply` - 从这里开始\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body missing %q:\n%s", want, body)
+		}
+	}
+	loaded, err := Load(root)
+	if err != nil || len(loaded) != 1 || len(loaded[0].Entries) != 1 || loaded[0].Entries[0].Title != "退款流程" {
+		t.Fatalf("body must not change what Load returns: %v %#v", err, loaded)
+	}
+}
+
 func containsAll(text string, values ...string) bool {
 	for _, value := range values {
 		if !strings.Contains(text, value) {

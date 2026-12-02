@@ -33,11 +33,15 @@ type Profile struct {
 	Version   int               `json:"version" yaml:"version"`
 	Knowledge KnowledgeSettings `json:"knowledge" yaml:"knowledge"`
 	Scan      ScanSettings      `json:"scan" yaml:"scan"`
-	CodeGraph CodeGraphSettings `json:"codeGraph" yaml:"codeGraph"`
 	Migration MigrationSettings `json:"migration,omitempty" yaml:"migration,omitempty"`
 
 	parseWarnings []string `json:"-" yaml:"-"`
 }
+
+// CurrentMigrationVersion is the migration level a project reaches once graphify's official
+// assistant integration is installed and the retired CodeGraph configuration is removed.
+// Version 1 projects still run the retired CodeGraph setup and are offered the upgrade.
+const CurrentMigrationVersion = 2
 
 type MigrationSettings struct {
 	Version int `json:"version" yaml:"version"`
@@ -73,14 +77,6 @@ type ScanLimits struct {
 	MaxFilesPerUpdate int `json:"maxFilesPerUpdate" yaml:"maxFilesPerUpdate"`
 }
 
-type CodeGraphSettings struct {
-	Enabled             bool `json:"enabled" yaml:"enabled"`
-	ImpactDepth         int  `json:"impactDepth" yaml:"impactDepth"`
-	IncludeCallers      bool `json:"includeCallers" yaml:"includeCallers"`
-	IncludeCallees      bool `json:"includeCallees" yaml:"includeCallees"`
-	IncludeRelatedTests bool `json:"includeRelatedTests" yaml:"includeRelatedTests"`
-}
-
 func DefaultProfile() Profile {
 	return Profile{
 		Version: ProfileVersion,
@@ -95,10 +91,6 @@ func DefaultProfile() Profile {
 			Extensions: append([]string(nil), DefaultScanExtensions...),
 			Rules:      []ScanRule{},
 			Limits:     ScanLimits{MaxFileSizeKB: 512, MaxFilesPerRun: 3000, MaxFilesPerUpdate: DefaultMaxFilesPerUpdate},
-		},
-		CodeGraph: CodeGraphSettings{
-			Enabled: true, ImpactDepth: 2,
-			IncludeCallers: true, IncludeCallees: true, IncludeRelatedTests: true,
 		},
 	}
 }
@@ -213,11 +205,8 @@ func ValidateProfile(profile Profile) error {
 			return fmt.Errorf("scan.rules[%d]: %w", index, err)
 		}
 	}
-	if profile.CodeGraph.ImpactDepth < 0 || profile.CodeGraph.ImpactDepth > 5 {
-		return fmt.Errorf("codeGraph.impactDepth must be between 0 and 5")
-	}
-	if profile.Migration.Version < 0 || profile.Migration.Version > 1 {
-		return fmt.Errorf("migration.version must be 0 or 1")
+	if profile.Migration.Version < 0 || profile.Migration.Version > CurrentMigrationVersion {
+		return fmt.Errorf("migration.version must be between 0 and %d", CurrentMigrationVersion)
 	}
 	return nil
 }

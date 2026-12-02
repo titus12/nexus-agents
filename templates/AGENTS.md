@@ -61,12 +61,15 @@ Read the authoritative source instead of copying its content into this file.
 ## Execution baseline
 
 - Clarify ambiguous requirements and high-risk actions before changing files or external state.
-- Before code exploration or implementation that depends on project behavior, run
-  `$nexus-knowledge-retrieval` with the task or question. Nexus resolves the
-  current Project and Project Group automatically; do not ask the user for
-  `projectId`, `groupId`, or `scope`.
-- Start with the first relevant source, document or test in the returned
-  directory. Follow more entries only as needed and verify facts in the files.
+- For in-repository code location, follow the `graphify` section below (written by
+  `graphify <platform> install`). When the graphify MCP tools are connected, prefer them
+  over the `graphify` CLI: the MCP server keeps the graph in memory (milliseconds per call),
+  while every CLI call reloads `graph.json` (seconds on a large graph).
+  Run `$nexus-knowledge-retrieval` only when a task needs cross-project entrypoints
+  or relations. Nexus resolves the current Project and Project Group automatically;
+  do not ask the user for `projectId`, `groupId`, or `scope`.
+- When Nexus is used, start with the first relevant source, document or test in the
+  returned directory. Follow more entries only as needed and verify facts in the files.
 - At task close, check for newly verified cross-project relationships and use
   the retrieval skill's maintenance steps when the task authorizes the update.
 

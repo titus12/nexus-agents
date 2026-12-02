@@ -1,5 +1,7 @@
 # Nexus 知识检索简化（graphify + CodeGraph + 轻量地图）实施文档
 
+> 2026-12-02 更新：T-06（两种结构工具并存）、D-08 已被 `docs/implementation/2026-12-02-graphify-official-integration-implementation.md` 取代；CodeGraph 已移除。其余任务不变。
+
 > 状态：草案。输入需求：`docs/2026-12-01-graphify-codegraph-simplification-requirements.md`（草案，待确认 3 项，均不阻塞实施）。
 > 本文把需求的主任务展开、编排、细化成可开工的任务，并给出验证任务的测试用例；不修改需求，需求层面的问题见附录 B。
 >

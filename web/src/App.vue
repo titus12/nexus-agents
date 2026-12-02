@@ -47,7 +47,7 @@ import {
   cancelInfrastructureJob,
   initializeKnowledgePreview,
   discoverKnowledgePolicy,
-  ensureProjectCodeGraph,
+  installGraphifyIntegration,
   rebuildKnowledgeGraph,
   resolveModelRoute,
   rejectKnowledgeProposal,
@@ -1156,7 +1156,6 @@ function knowledgeStageLabel(stage?: string) {
     loading_profile: "正在读取 KnowledgeBase/Setting.yaml",
     reading_git: "正在读取 Git 提交信息",
     scanning_repository: "正在扫描项目文件",
-    analyzing_codegraph: "正在分析 CodeGraph 影响",
     fetching_external_evidence: "正在抓取外部参考资料",
     preparing_knowledge: "正在准备知识库输入",
     compiling_openwiki: "OpenWiki 正在生成 Proposal",
@@ -2133,15 +2132,15 @@ async function applyTemplateInitializer() {
       path: result.targetPath,
       projectType: result.projectType,
     });
-    showToast("正在初始化项目 CodeGraph...");
-    await ensureProjectCodeGraph(importedProject.id);
+    showToast("正在安装 graphify 官方集成...");
+    await installGraphifyIntegration(importedProject.id);
     await finishProjectImport(importedProject);
     showTemplateInitializerModal.value = false;
     showToast(`已创建 ${result.summary.create} 个文件，并自动导入项目：${importedProject.name}。`);
   } catch (err) {
     const message = errorMessage(err);
     templateInitializerError.value = importedProject
-      ? `AI 配置和项目导入已完成，但 CodeGraph 初始化失败：${message}`
+      ? `AI 配置和项目导入已完成，但 graphify 官方集成安装失败：${message}`
       : templateInitializerResult.value
         ? `AI 配置已创建，但自动导入项目失败：${message}`
         : message;
@@ -2233,7 +2232,7 @@ async function importProjectAction() {
   let project: Project | null = null;
   try {
     project = await importProject({ ...importForm.value, groupIds: [...importGroupIds.value] });
-    showToast("正在同步项目 AI 配置并初始化 CodeGraph...");
+    showToast("正在同步项目 AI 配置并安装 graphify 官方集成...");
 
     setImportProgress("正在检查项目 AI 配置", 16);
     const initializationPreview = await previewTemplateInitialization({
@@ -2245,10 +2244,10 @@ async function importProjectAction() {
     }
     // Apply is intentionally run even when the preview is all unchanged/conflict:
     // the backend rechecks every target and keeps the operation idempotent.
-    setImportProgress("正在写入 AI 配置和 CodeGraph MCP 配置", 28);
+    setImportProgress("正在写入 AI 配置和 graphify MCP 配置", 28);
     const initializationResult = await applyTemplateInitialization(initializationPreview.planId);
-    setImportProgress("正在初始化 CodeGraph 索引", 46);
-    const codeGraphSetup = await ensureProjectCodeGraph(project.id);
+    setImportProgress("正在安装 graphify 官方集成", 46);
+    const integration = await installGraphifyIntegration(project.id);
     // Import scans the project before initialization. Rescan so the newly
     // materialized AI files are reflected in the project and config copies.
     setImportProgress("正在刷新项目配置", 62);
@@ -2260,12 +2259,12 @@ async function importProjectAction() {
     importGroupIds.value = [];
     setImportProgress("导入完成", 100);
     showToast(
-      `已导入项目：${project.name}；AI 配置 ${initializationResult.summary.create + initializationResult.summary.update} 项，CodeGraph ${codeGraphSetup.action}`,
+      `已导入项目：${project.name}；AI 配置 ${initializationResult.summary.create + initializationResult.summary.update} 项，graphify 官方集成 ${integration.steps.filter((step) => step.status === "ok").length} 项`,
     );
   } catch (err) {
     if (project) {
       // The project record is already persisted by /api/projects/import. Keep it
-      // visible even if a local template or CodeGraph dependency is unavailable.
+      // visible even if a local template or graphify dependency is unavailable.
       try {
         project = (await rescanProject(project.id)).project;
       } catch {
@@ -2276,7 +2275,7 @@ async function importProjectAction() {
       } catch {
         // Preserve the original setup error for the user.
       }
-      importError.value = `项目已导入，但 AI 配置、CodeGraph 或 GBrain 初始化失败：${errorMessage(err)}`;
+      importError.value = `项目已导入，但 AI 配置、graphify 官方集成或 GBrain 初始化失败：${errorMessage(err)}`;
     } else {
       importError.value = errorMessage(err);
     }
@@ -2716,7 +2715,6 @@ onMounted(loadData);
 
               <div v-if="knowledgeStatus" class="stats-row">
                 <div class="stat-card"><div class="stat-icon purple">G</div><div><div class="stat-num">{{ knowledgeStatus.graph.installed ? "已装" : "未装" }}</div><div class="stat-label">Graphify</div></div></div>
-                <div class="stat-card"><div class="stat-icon teal">C</div><div><div class="stat-num">{{ knowledgeStatus.codegraph.initialized ? "已建" : "未建" }}</div><div class="stat-label">CodeGraph</div></div></div>
                 <div class="stat-card"><div class="stat-icon orange">S</div><div><div class="stat-num">{{ knowledgeStatus.sourceIndex.files }}</div><div class="stat-label">原文文件</div></div></div>
                 <div class="stat-card"><div class="stat-icon purple">M</div><div><div class="stat-num">{{ knowledgeStatus.map.entries }}</div><div class="stat-label">地图条目 · {{ knowledgeStatus.map.stale }} 过期</div></div></div>
               </div>
@@ -2733,7 +2731,6 @@ onMounted(loadData);
                         <div><span>迁移</span><strong>{{ knowledgeStatus.migrated ? "已迁移" : "未迁移" }}</strong></div>
                         <div><span>graphify</span><strong>{{ knowledgeStatus.graph.installed ? (knowledgeStatus.graph.version || "已安装") : "未安装" }}</strong></div>
                         <div><span>graphify MCP</span><strong>{{ knowledgeStatus.graph.mcp.ok ? "可用" : (knowledgeStatus.graph.mcp.reason || "不可用") }}</strong></div>
-                        <div><span>CodeGraph</span><strong>{{ knowledgeStatus.codegraph.installed ? (knowledgeStatus.codegraph.initialized ? "已初始化" : "未初始化") : "未安装" }}</strong></div>
                         <div><span>原文索引</span><strong>{{ knowledgeStatus.sourceIndex.state || "unknown" }} · {{ knowledgeStatus.sourceIndex.files }} 文件{{ knowledgeStatus.sourceIndex.truncated ? " · 已截断" : "" }}</strong></div>
                         <div><span>地图</span><strong>{{ knowledgeStatus.map.domains }} 领域 · {{ knowledgeStatus.map.entries }} 条目</strong></div>
                         <div><span>OpenWiki 生成器</span><strong>{{ knowledgeStatus.map.generatorConfigured ? "已配置" : "未配置" }}</strong></div>
@@ -2747,15 +2744,15 @@ onMounted(loadData);
                   </section>
 
                   <section v-if="!knowledgeStatus.migrated" class="panel">
-                    <div class="panel-header"><div class="panel-title">迁移到 graphify + CodeGraph</div></div>
+                    <div class="panel-header"><div class="panel-title">迁移到 graphify 官方集成</div></div>
                     <div class="panel-body">
-                      <p class="muted">迁移前会逐项检查依赖；迁移只写入配置、规则与建图，地图在迁移后异步生成。</p>
+                      <p class="muted">迁移前会逐项检查依赖；迁移会写入配置与 graphify 官方集成（AGENTS.md 段落、各助手的提示 hook、git hook 自动重建图），清理旧版遗留的 .codegraph/ 索引与对应配置，并建图；地图在迁移后异步生成。</p>
                       <div class="knowledge-sync-actions">
                         <button class="btn-secondary" type="button" :disabled="knowledgeMigrateBusy" @click="loadKnowledgeMigratePreflight">{{ knowledgeMigrateBusy ? "检查中..." : "检查依赖" }}</button>
                         <button class="btn-primary" type="button" :disabled="knowledgeMigrateBusy || !knowledgeMigratePreflight?.ok" @click="runKnowledgeMigrate">{{ knowledgeMigrateBusy ? "迁移中..." : "一键迁移" }}</button>
                       </div>
                       <div v-if="knowledgeMigrateBusy" class="knowledge-job-banner">
-                        <div class="knowledge-job-head"><span class="chip chip-running"><span class="knowledge-running-dot"></span>运行中</span><strong>正在写入配置、规则与建图</strong></div>
+                        <div class="knowledge-job-head"><span class="chip chip-running"><span class="knowledge-running-dot"></span>运行中</span><strong>正在写入配置、安装官方集成并建图</strong></div>
                         <p class="muted">通常需要几十秒到几分钟，请保持页面打开。</p>
                         <div class="knowledge-progress-track"><span class="knowledge-progress-indeterminate"></span></div>
                       </div>
@@ -3092,7 +3089,7 @@ requires_openai_auth = true</pre>
         <div class="modal-header">
           <div>
             <div class="panel-title">快速配置新项目</div>
-            <div class="drawer-subtitle">可先预览；点击应用会自动创建缺失的 AI 配置、导入 Projects，并初始化项目级 CodeGraph MCP 配置和索引。</div>
+            <div class="drawer-subtitle">可先预览；点击应用会自动创建缺失的 AI 配置、导入 Projects，并安装 graphify 官方集成。</div>
           </div>
           <button class="icon-btn" type="button" @click="showTemplateInitializerModal = false">×</button>
         </div>
@@ -3127,8 +3124,8 @@ requires_openai_auth = true</pre>
           </div>
           <div v-if="templateInitializerResult" class="notice success">
             已创建 {{ templateInitializerResult.summary.create }} 个文件，并更新 {{ templateInitializerResult.summary.update }} 个忽略规则。
-            <span v-if="templateInitializerError">自动导入或 CodeGraph 初始化未完成，请根据上方错误信息处理。</span>
-            <span v-else>项目正在导入并初始化 CodeGraph。</span>
+            <span v-if="templateInitializerError">自动导入或 graphify 官方集成安装未完成，请根据上方错误信息处理。</span>
+            <span v-else>项目正在导入并安装 graphify 官方集成。</span>
           </div>
         </div>
         <div class="modal-footer">
@@ -3141,7 +3138,7 @@ requires_openai_auth = true</pre>
 
     <div v-if="showImportModal" class="modal-backdrop" @click.self="showImportModal = false">
       <section class="modal">
-        <div class="modal-header"><div><div class="panel-title">导入已有项目</div><div class="drawer-subtitle">导入时会按项目类型补齐缺失的 AI 配置、CodeGraph MCP 配置和 .codegraph 索引，并保持幂等。</div></div><button class="icon-btn" type="button" @click="showImportModal = false">×</button></div>
+        <div class="modal-header"><div><div class="panel-title">导入已有项目</div><div class="drawer-subtitle">导入时会按项目类型补齐缺失的 AI 配置和 graphify MCP 配置，并安装 graphify 官方集成，保持幂等。</div></div><button class="icon-btn" type="button" @click="showImportModal = false">×</button></div>
         <div class="modal-body">
           <label class="field-label">项目名称<input v-model="importForm.name" class="field-input" /></label>
           <label class="field-label">项目路径
@@ -3171,7 +3168,7 @@ requires_openai_auth = true</pre>
             <span class="chip chip-green">.claude</span>
             <span class="chip chip-green">.codex</span>
             <span class="chip chip-green">.codex/config.toml</span>
-            <span class="chip chip-green">.codegraph/</span>
+            <span class="chip chip-green">.opencode</span>
             <span class="chip chip-orange">.agents</span>
           </div>
           <div v-if="importBusy" class="knowledge-operation-status import-progress-status" role="status" aria-live="polite">

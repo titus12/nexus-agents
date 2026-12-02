@@ -1,0 +1,47 @@
+# graphify scan rules. graphify reads only this file when its build config has gitignore=false,
+# so everything .gitignore excludes that should stay out of the graph is repeated here.
+# Library/PackageCache is intentionally kept (except com.unity.*): third-party and company package sources are part of the code graph.
+
+# Unity generated and local state
+/Library/*
+!/Library/PackageCache/
+# Unity official packages are large and mostly noise for project queries
+/Library/PackageCache/com.unity.*/
+/Temp/
+/[Oo]bj/
+/Build/
+/Builds/
+/Logs/
+/UserSettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+.vs/
+.idea/
+*.csproj
+*.sln
+*.slnx
+*.user
+*.suo
+*.pidb
+*.booproj
+*.unityproj
+*.pdb
+*.mdb
+*.log
+
+# AI tooling and generated indexes
+AGENTS.md
+.claude/
+.codex/
+.agents/
+.opencode/
+opencode.json
+.mcp.json
+.codegraph/
+graphify-out/
+
+# Generated/shared KnowledgeBase configuration
+KnowledgeBase/*
+!KnowledgeBase/Setting.yaml
+!KnowledgeBase/project/
+!KnowledgeBase/project/**

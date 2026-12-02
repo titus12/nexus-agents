@@ -79,7 +79,7 @@ func TestFindKnowledgeNoHit(t *testing.T) {
 		t.Fatalf("zeroHit = false: %#v", result.Diagnostics)
 	}
 
-	short, err := service.FindKnowledge(context.Background(), request, nil, "网络", FindOptions{Mode: "context", MaxTokens: 6000})
+	short, err := service.FindKnowledge(context.Background(), request, nil, "ab", FindOptions{Mode: "context", MaxTokens: 6000})
 	if err != nil {
 		t.Fatal(err)
 	}

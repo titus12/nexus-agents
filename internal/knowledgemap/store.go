@@ -271,7 +271,59 @@ func marshalDomainFile(domain Domain) ([]byte, error) {
 	builder.WriteString("---\n")
 	builder.Write(body)
 	builder.WriteString("---\n")
+	writeDomainBody(&builder, file.Navigation)
 	return []byte(builder.String()), nil
+}
+
+// writeDomainBody renders the entries as Markdown so graph builders can index them: they turn only
+// headings into nodes, so each entry title and each query becomes a heading, while targets stay in
+// the entry's section as `path::symbol` lines that a section lookup returns. Load reads the
+// frontmatter only, so the body never changes what a domain means.
+func writeDomainBody(builder *strings.Builder, entries []entryFile) {
+	for _, entry := range entries {
+		title := headingText(entry.Title)
+		if title == "" {
+			title = headingText(entry.ID)
+		}
+		builder.WriteString("\n## " + title + "\n")
+		for _, text := range entry.SearchText {
+			if line := headingText(text); line != "" {
+				builder.WriteString("\n" + line + "\n")
+			}
+		}
+		if len(entry.Targets) > 0 {
+			builder.WriteString("\n")
+			writeTargetLines(builder, entry.Targets)
+		}
+		for _, query := range entry.Queries {
+			if heading := headingText(query); heading != "" {
+				builder.WriteString("\n### " + heading + "\n\n")
+				writeTargetLines(builder, entry.Targets)
+			}
+		}
+	}
+}
+
+// writeTargetLines lists an entry's targets as `path::symbol` lines. Each query heading repeats them
+// so a graph node for a question links directly to its code, not only to the entry above.
+func writeTargetLines(builder *strings.Builder, targets []targetFile) {
+	for _, target := range targets {
+		reference := strings.ReplaceAll(target.Path, "`", "")
+		if symbol := strings.ReplaceAll(target.Symbol, "`", ""); symbol != "" {
+			reference += "::" + symbol
+		}
+		line := "- `" + reference + "`"
+		if purpose := headingText(target.Purpose); purpose != "" {
+			line += " - " + purpose
+		}
+		builder.WriteString(line + "\n")
+	}
+}
+
+// headingText folds text onto one line and drops leading '#', so model-written text can neither
+// break a heading across lines nor open a heading of its own.
+func headingText(value string) string {
+	return strings.TrimLeft(strings.Join(strings.Fields(value), " "), "# ")
 }
 
 func regenerateDomainIndex(projectRoot string) error {

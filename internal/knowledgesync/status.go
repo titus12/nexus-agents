@@ -25,11 +25,6 @@ type KnowledgeGraphStatus struct {
 	MCP         MCPStatus `json:"mcp"`
 }
 
-type KnowledgeCodeGraphStatus struct {
-	Installed   bool `json:"installed"`
-	Initialized bool `json:"initialized"`
-}
-
 type KnowledgeSourceIndexStatus struct {
 	State       string `json:"state"`
 	Files       int    `json:"files"`
@@ -72,7 +67,6 @@ type KnowledgeHistoryEntry struct {
 type KnowledgeStatus struct {
 	Migrated    bool                               `json:"migrated"`
 	Graph       KnowledgeGraphStatus               `json:"graph"`
-	CodeGraph   KnowledgeCodeGraphStatus           `json:"codegraph"`
 	SourceIndex KnowledgeSourceIndexStatus         `json:"sourceIndex"`
 	Map         KnowledgeMapStatus                 `json:"map"`
 	History     map[string][]KnowledgeHistoryEntry `json:"history"`
@@ -108,7 +102,7 @@ func (s *Service) KnowledgeStatus(ctx context.Context, request ProjectRequest) K
 	}
 	profile, profileErr := LoadProfile(request.ProjectRoot)
 	if profileErr == nil {
-		status.Migrated = profile.Migration.Version >= 1 && fileExists(filepath.Join(request.ProjectRoot, "graphify-out", "graph.json"))
+		status.Migrated = profile.Migration.Version >= CurrentMigrationVersion && fileExists(filepath.Join(request.ProjectRoot, "graphify-out", "graph.json"))
 	}
 	if s.graphify != nil {
 		graph := s.graphify.Status(request.ProjectRoot)
@@ -120,11 +114,6 @@ func (s *Service) KnowledgeStatus(ctx context.Context, request ProjectRequest) K
 	mcpCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	status.Graph.MCP.OK, status.Graph.MCP.Reason = s.mcpStatus(mcpCtx, request.ProjectRoot)
 	cancel()
-
-	status.CodeGraph = KnowledgeCodeGraphStatus{
-		Installed:   s.codeGraph != nil,
-		Initialized: directoryExists(filepath.Join(request.ProjectRoot, ".codegraph")),
-	}
 
 	if index, err := s.openSourceIndex(request.ProjectID); err != nil {
 		status.SourceIndex = KnowledgeSourceIndexStatus{State: sourceindex.StateFailed, Reason: err.Error()}

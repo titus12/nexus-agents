@@ -1,5 +1,7 @@
 # Nexus 知识检索简化：graphify + CodeGraph + 轻量地图
 
+> 2026-12-02 更新：M2（graphify 与 CodeGraph 并存）、AC-02、AC-03 已被 `docs/implementation/2026-12-02-graphify-official-integration-implementation.md` 取代；CodeGraph 已移除，graphify 改用官方助手集成。其余内容不变。
+
 > **核心命题：** 知识检索从“LLM 生成的大篇幅知识库 + 提案审核”改为“原文索引 + graphify（默认）+ CodeGraph（核实）+ OpenWiki 生成的轻量地图”，人工评审改为写入前的自动自审，老项目在前端一键切换，冗余的旧体系移除。
 > 状态：草案（待确认 4 项，1 项阻塞联调）｜依据：[前一期需求](2026-11-30-graphify-retrieval-requirements.md)、[前一期验收记录](implementation/2026-11-30-graphify-retrieval-acceptance.md)
 > 编号：`G` 目标、`C` 约束、`M` 主任务、`AC` 验收、`R` 风险；追溯链 G → M → AC。本文不写文件、类/方法、改造步骤、子任务或排期。

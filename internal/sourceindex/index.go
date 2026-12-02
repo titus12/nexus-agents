@@ -27,7 +27,11 @@ const (
 	refreshRetryWait = 60 * time.Second
 	// refreshBatchFiles is how many changed files are committed per transaction during a refresh.
 	refreshBatchFiles = 200
-	defaultLimit     = 20
+	defaultLimit      = 20
+	// trigramRunes is the shortest term the FTS5 trigram tokenizer can MATCH.
+	trigramRunes = 3
+	// shortCJKRunes is a whole CJK word too short for MATCH; it is searched with LIKE instead.
+	shortCJKRunes = 2
 )
 
 type Options struct {
@@ -468,32 +472,140 @@ func (i *Index) Search(ctx context.Context, query string, limit int) (Result, er
 	if err := ctx.Err(); err != nil {
 		return Result{}, fmt.Errorf("source index %s: %w", i.projectID, err)
 	}
+	matchUnits, shortUnits := splitShortUnits(units)
+	var raw []Hit
+	if len(matchUnits) > 0 {
+		hits, err := i.matchHits(ctx, matchUnits, limit*4)
+		if err != nil {
+			return Result{}, fmt.Errorf("source index %s: %w", i.projectID, err)
+		}
+		raw = hits
+	}
+	if len(shortUnits) > 0 {
+		likeHits, err := i.likeHits(ctx, shortUnits, limit*4)
+		if err != nil {
+			return Result{}, fmt.Errorf("source index %s: %w", i.projectID, err)
+		}
+		raw = rankByCoverage(units, raw, likeHits)
+	}
+	return Result{Hits: mergeOverlappingHits(raw, limit), TermsUsed: len(units)}, nil
+}
+
+func (i *Index) matchHits(ctx context.Context, units []string, limit int) ([]Hit, error) {
 	rows, err := i.db.QueryContext(ctx, `
 		SELECT file, start_line, end_line, text, bm25(chunks) AS rank
 		FROM chunks
 		WHERE chunks MATCH ?
 		ORDER BY rank
 		LIMIT ?
-	`, buildMatchQuery(units), limit*4)
+	`, buildMatchQuery(units), limit)
 	if err != nil {
-		return Result{}, fmt.Errorf("source index %s: %w", i.projectID, err)
+		return nil, err
 	}
 	defer rows.Close()
-
-	var raw []Hit
+	var hits []Hit
 	for rows.Next() {
 		var hit Hit
 		var rank float64
 		if err := rows.Scan(&hit.File, &hit.StartLine, &hit.EndLine, &hit.Text, &rank); err != nil {
-			return Result{}, fmt.Errorf("source index %s: %w", i.projectID, err)
+			return nil, err
 		}
 		hit.Score = -rank
-		raw = append(raw, hit)
+		hits = append(hits, hit)
 	}
-	if err := rows.Err(); err != nil {
-		return Result{}, fmt.Errorf("source index %s: %w", i.projectID, err)
+	return hits, rows.Err()
+}
+
+// likeHits scans chunks for words the trigram tokenizer cannot MATCH, preferring chunks that contain
+// more of them and then more occurrences. The units are CJK-only, so they carry no LIKE wildcards.
+func (i *Index) likeHits(ctx context.Context, units []string, limit int) ([]Hit, error) {
+	conditions := make([]string, 0, len(units))
+	coverage := make([]string, 0, len(units))
+	occurrences := make([]string, 0, len(units))
+	args := make([]any, 0, len(units)*3+1)
+	for _, unit := range units {
+		conditions = append(conditions, "text LIKE ?")
+		args = append(args, "%"+unit+"%")
 	}
-	return Result{Hits: mergeOverlappingHits(raw, limit), TermsUsed: len(units)}, nil
+	for _, unit := range units {
+		coverage = append(coverage, "(instr(text, ?) > 0)")
+		args = append(args, unit)
+	}
+	for _, unit := range units {
+		occurrences = append(occurrences, "(length(text) - length(replace(text, ?, '')))")
+		args = append(args, unit)
+	}
+	args = append(args, limit)
+	rows, err := i.db.QueryContext(ctx, `
+		SELECT file, start_line, end_line, text
+		FROM chunks
+		WHERE `+strings.Join(conditions, " OR ")+`
+		ORDER BY `+strings.Join(coverage, " + ")+` DESC, `+strings.Join(occurrences, " + ")+` DESC, rowid
+		LIMIT ?
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hits []Hit
+	for rows.Next() {
+		var hit Hit
+		if err := rows.Scan(&hit.File, &hit.StartLine, &hit.EndLine, &hit.Text); err != nil {
+			return nil, err
+		}
+		hits = append(hits, hit)
+	}
+	return hits, rows.Err()
+}
+
+func splitShortUnits(units []string) (match, short []string) {
+	for _, unit := range units {
+		if len([]rune(unit)) < trigramRunes {
+			short = append(short, unit)
+			continue
+		}
+		match = append(match, unit)
+	}
+	return match, short
+}
+
+// rankByCoverage merges MATCH and LIKE candidates and scores each by how many query units it contains.
+// Relevance (bm25 plus occurrences of the short units, which bm25 cannot see) is squashed into [0, 1),
+// so it only breaks ties between chunks of equal coverage.
+func rankByCoverage(units []string, matched, liked []Hit) []Hit {
+	_, shortUnits := splitShortUnits(units)
+	type chunkKey struct {
+		file       string
+		start, end int
+	}
+	merged := make([]Hit, 0, len(matched)+len(liked))
+	seen := make(map[chunkKey]bool, len(matched)+len(liked))
+	for _, group := range [][]Hit{matched, liked} {
+		for _, hit := range group {
+			key := chunkKey{hit.File, hit.StartLine, hit.EndLine}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			text := strings.ToLower(hit.Text)
+			covered := 0
+			for _, unit := range units {
+				if strings.Contains(text, unit) {
+					covered++
+				}
+			}
+			relevance := hit.Score
+			if relevance < 0 {
+				relevance = 0
+			}
+			for _, unit := range shortUnits {
+				relevance += float64(strings.Count(text, unit))
+			}
+			hit.Score = float64(covered) + relevance/(1+relevance)
+			merged = append(merged, hit)
+		}
+	}
+	return merged
 }
 
 func mergeOverlappingHits(raw []Hit, limit int) []Hit {
@@ -568,9 +680,9 @@ func mergeTwoHits(current, next Hit) Hit {
 func searchUnits(query string) []string {
 	seen := map[string]bool{}
 	units := make([]string, 0, 8)
-	add := func(unit string) {
+	add := func(unit string, minRunes int) {
 		unit = strings.ToLower(strings.TrimSpace(unit))
-		if len([]rune(unit)) < 3 || seen[unit] {
+		if len([]rune(unit)) < minRunes || seen[unit] {
 			return
 		}
 		seen[unit] = true
@@ -586,8 +698,12 @@ func searchUnits(query string) []string {
 				end++
 			}
 			run := runes[position:end]
-			for start := 0; start+3 <= len(run); start++ {
-				add(string(run[start : start+3]))
+			// A two-character CJK word (登录, 调用) is a complete term; longer runs keep the trigram window.
+			if len(run) == shortCJKRunes {
+				add(string(run), shortCJKRunes)
+			}
+			for start := 0; start+trigramRunes <= len(run); start++ {
+				add(string(run[start:start+trigramRunes]), trigramRunes)
 			}
 			position = end
 		case isWordRune(runeValue):
@@ -596,9 +712,9 @@ func searchUnits(query string) []string {
 				end++
 			}
 			token := string(runes[position:end])
-			add(token)
+			add(token, trigramRunes)
 			for _, word := range splitIdentifier(token) {
-				add(word)
+				add(word, trigramRunes)
 			}
 			position = end
 		default:

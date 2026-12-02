@@ -1,6 +1,5 @@
 import type {
   BootstrapData,
-  CodeGraphSetup,
   InfrastructureItem,
   InfrastructureJob,
   InfrastructureLLMStatus,
@@ -304,8 +303,8 @@ export function importProject(input: ProjectInput): Promise<Project> {
   });
 }
 
-export function ensureProjectCodeGraph(projectId: string): Promise<CodeGraphSetup> {
-  return fetchJSON<CodeGraphSetup>(`/api/projects/${encodeURIComponent(projectId)}/codegraph/ensure`, {
+export function installGraphifyIntegration(projectId: string): Promise<MigrateResult> {
+  return fetchJSON<MigrateResult>(`/api/projects/${encodeURIComponent(projectId)}/graphify/integration`, {
     method: "POST",
   });
 }

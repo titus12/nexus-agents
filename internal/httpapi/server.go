@@ -211,12 +211,8 @@ func NewServerWithProjectJobs(store *catalog.Store, knowledgeSync *knowledgesync
 		return handler
 	}
 	server.migrator = migration.NewMigrator(migration.MigratorOptions{
-		Runner:   migration.ExecRunner{},
-		StateDir: migrationStateDir(),
-		EnsureCodeGraph: func(ctx context.Context, root string) error {
-			_, err := server.infrastructure.EnsureCodeGraph(root)
-			return err
-		},
+		Runner:       migration.ExecRunner{},
+		StateDir:     migrationStateDir(),
 		RegisterJobs: hooks.RegisterJobs,
 		StartMapJob:  hooks.StartMapJob,
 		History:      hooks.History,
@@ -949,7 +945,7 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if len(parts) == 3 && parts[1] == "codegraph" && parts[2] == "ensure" {
+	if len(parts) == 3 && parts[1] == "graphify" && parts[2] == "integration" {
 		if !allowMethods(w, r, http.MethodPost) {
 			return
 		}
@@ -958,12 +954,16 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		setup, err := s.infrastructure.EnsureCodeGraph(projectRoot)
+		if s.migrator == nil {
+			http.Error(w, "migration is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		steps, err := s.migrator.InstallIntegrationWithRollback(r.Context(), migration.ProjectRef{ID: projectID, Root: projectRoot})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		writeJSON(w, http.StatusOK, setup)
+		writeJSON(w, http.StatusOK, migration.MigrateResult{Steps: steps})
 		return
 	}
 

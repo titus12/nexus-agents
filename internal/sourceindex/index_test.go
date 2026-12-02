@@ -101,12 +101,12 @@ func TestIndexSearchFindsRuleSentence(t *testing.T) {
 		t.Fatalf("search modified the index file: before=%v/%v after=%v/%v", before.Size(), before.ModTime(), after.Size(), after.ModTime())
 	}
 
-	short, err := index.Search(context.Background(), "网络", 10)
+	short, err := index.Search(context.Background(), "ab", 10)
 	if err != nil {
 		t.Fatalf("short search: %v", err)
 	}
 	if short.TermsUsed != 0 || len(short.Hits) != 0 {
-		t.Fatalf("two-character query must not participate: %#v", short)
+		t.Fatalf("a two-letter non-CJK query must not participate: %#v", short)
 	}
 }
 
@@ -123,6 +123,51 @@ func TestIndexSearchReturnsEmptySliceWithoutHits(t *testing.T) {
 	}
 	if result.Hits == nil || len(result.Hits) != 0 {
 		t.Fatalf("expected an empty hit slice, got %#v", result.Hits)
+	}
+}
+
+// Agents write space-separated keyword queries, so two-character CJK words such as 登录 or 调用 must
+// still search even though the trigram index cannot match them.
+func TestIndexSearchMatchesTwoCharacterCJKWords(t *testing.T) {
+	root := t.TempDir()
+	writeSourceFile(t, root, "docs/login.md", "# 流程\n\n用户登录之后同步会话。\n")
+	writeSourceFile(t, root, "src/Loader.cs", "class Loader { void LoadUid() { } }\n")
+	writeSourceFile(t, root, "docs/calls.md", "# 说明\n\n这里描述外部调用方式。\n")
+	writeSourceFile(t, root, "src/Caller.cs", "class Caller { void Run() { LoadUid(); } } // 调用入口\n")
+	writeSourceFile(t, root, "docs/a-rules.md", "# 规则\n\n不得擅自推送。\n")
+	writeSourceFile(t, root, "docs/push.md", "# 推送\n\n推送投递：离线推送在重连后补发。\n")
+	index := openTestIndex(t)
+	if _, err := index.Refresh(context.Background(), root, Options{MaxFileSizeKB: 512, MaxFiles: 3000}); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	cases := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{name: "two-character word alone", query: "登录", want: []string{"docs/login.md"}},
+		// Covering both words ranks first; an identifier hit then outranks a generic CJK-only hit.
+		{name: "identifier with two-character word", query: "LoadUid 调用", want: []string{"src/Caller.cs", "src/Loader.cs", "docs/calls.md"}},
+		// At equal coverage, the chunk that is about the word outranks a passing mention indexed earlier.
+		{name: "occurrences break coverage ties", query: "推送", want: []string{"docs/push.md", "docs/a-rules.md"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			result, err := index.Search(context.Background(), testCase.query, 10)
+			if err != nil {
+				t.Fatalf("search: %v", err)
+			}
+			files := make([]string, 0, len(result.Hits))
+			for _, hit := range result.Hits {
+				files = append(files, hit.File)
+			}
+			if strings.Join(files, ",") != strings.Join(testCase.want, ",") {
+				t.Fatalf("hits = %v, want %v", files, testCase.want)
+			}
+			if result.TermsUsed == 0 {
+				t.Fatalf("two-character words must count as used terms: %#v", result)
+			}
+		})
 	}
 }
 

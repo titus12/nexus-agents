@@ -116,7 +116,8 @@ test("system infrastructure page renders managed cards and curated third-party i
   assert.match(app, /infrastructure-card/);
   assert.match(styles, /\.infrastructure-card\s*\{/);
   assert.match(styles, /\.infrastructure-card\.gbrain\s*\{\s*--asset-accent:\s*#817cff;/);
-  assert.match(types, /id:\s*"rtk"\s*\|\s*"codegraph"\s*\|\s*"openwiki"\s*\|\s*"gbrain"/);
+  assert.match(types, /id:\s*"rtk"\s*\|\s*"openwiki"\s*\|\s*"gbrain"/);
+  assert.doesNotMatch(types, /"codegraph"/);
   assert.match(types, /"knowledge_graph"/);
 
   const section = infrastructureSection();
@@ -138,7 +139,8 @@ test("knowledge page exposes migration, regeneration, status and diagnostics", (
   assert.notEqual(sectionStart, -1, "knowledge page should exist");
   const section = app.slice(sectionStart, sectionEnd);
   assert.match(section, /检索状态/);
-  assert.match(section, /迁移到 graphify \+ CodeGraph/);
+  assert.match(section, /迁移到 graphify 官方集成/);
+  assert.doesNotMatch(section, /CodeGraph/);
   assert.match(section, /一键迁移/);
   assert.match(section, /重新生成地图/);
   assert.match(section, /确认取代/);

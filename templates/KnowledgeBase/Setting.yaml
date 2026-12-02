@@ -15,9 +15,3 @@ scan:
     maxFileSizeKB: 512
     maxFilesPerRun: 3000
     maxFilesPerUpdate: 200
-codeGraph:
-  enabled: true
-  impactDepth: 2
-  includeCallers: true
-  includeCallees: true
-  includeRelatedTests: true

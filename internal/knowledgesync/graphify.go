@@ -205,11 +205,32 @@ func (s *Service) RefreshGraph(ctx context.Context, request ProjectRequest) (Gra
 	return status, nil
 }
 
+// graphifyGitHookMarker opens the block graphify writes into .git/hooks/post-commit.
+const graphifyGitHookMarker = "# graphify-hook-start"
+
+// GraphifyGitHooksInstalled reports whether graphify's own git hooks are installed in the
+// project. They rebuild the graph on commit, checkout, merge and rewrite. A project whose
+// .git is a file (a worktree) is reported as not installed, which only means the commit-triggered
+// refresh keeps running.
+func GraphifyGitHooksInstalled(projectRoot string) bool {
+	data, err := os.ReadFile(filepath.Join(projectRoot, ".git", "hooks", "post-commit"))
+	return err == nil && strings.Contains(string(data), graphifyGitHookMarker)
+}
+
 // GraphRefreshJob adapts RefreshGraph to the commit-triggered watcher and
-// records one graph history entry for every run.
+// records one graph history entry for every run. When graphify's git hooks are installed they
+// already rebuild the graph for the same commit, so the job records a skip instead of building twice.
 func GraphRefreshJob(service *Service, history *projectjobs.History) projectjobs.Job {
 	return func(ctx context.Context, project projectjobs.ProjectRef, head string) error {
 		entry := projectjobs.HistoryEntry{Kind: "graph", Commit: head, At: time.Now()}
+		if GraphifyGitHooksInstalled(project.Root) {
+			entry.OK = true
+			entry.Summary = "graph refresh skipped: graphify git hooks rebuild the graph on commit"
+			if history != nil {
+				history.Record(project.ID, entry)
+			}
+			return nil
+		}
 		status, err := service.RefreshGraph(ctx, ProjectRequest{ProjectID: project.ID, ProjectRoot: project.Root})
 		switch {
 		case err != nil:

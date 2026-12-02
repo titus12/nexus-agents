@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"nexus-agents/internal/catalog"
+	"nexus-agents/internal/knowledgesync"
 )
 
 type snapshotFile struct {
@@ -21,15 +23,43 @@ type migrationLog struct {
 	Root               string         `json:"root"`
 	Files              []snapshotFile `json:"files"`
 	GraphifyOutExisted bool           `json:"graphifyOutExisted"`
-	CodeGraphExisted   bool           `json:"codeGraphExisted"`
+	// SkipGraphifyOutCleanup keeps an integration-only snapshot from deleting graphify-out on
+	// rollback. Migration snapshots leave it false so recovery still removes the graph they built.
+	SkipGraphifyOutCleanup bool `json:"skipGraphifyOutCleanup,omitempty"`
+	// GitHooksExisted records whether graphify's git hooks were already installed, so a rollback
+	// removes only the hooks this migration added.
+	GitHooksExisted bool `json:"gitHooksExisted"`
 }
 
 func newMigrationLog(project ProjectRef, preview catalog.TemplateInitializationPreview) (migrationLog, error) {
+	paths := make([]string, 0, len(preview.Writes)+1+len(integrationSnapshotPaths))
+	for _, write := range preview.Writes {
+		switch write.Action {
+		case "create", "update":
+			paths = append(paths, write.RelativePath)
+		}
+	}
+	paths = append(paths, "KnowledgeBase/Setting.yaml")
+	paths = append(paths, integrationSnapshotPaths...)
+	return newSnapshotLog(project, paths)
+}
+
+// newIntegrationLog snapshots only the files graphify's installers touch.
+func newIntegrationLog(project ProjectRef) (migrationLog, error) {
+	log, err := newSnapshotLog(project, integrationSnapshotPaths)
+	if err != nil {
+		return migrationLog{}, err
+	}
+	log.SkipGraphifyOutCleanup = true
+	return log, nil
+}
+
+func newSnapshotLog(project ProjectRef, relativePaths []string) (migrationLog, error) {
 	log := migrationLog{
 		ProjectID:          project.ID,
 		Root:               project.Root,
 		GraphifyOutExisted: directoryExists(filepath.Join(project.Root, "graphify-out")),
-		CodeGraphExisted:   directoryExists(filepath.Join(project.Root, ".codegraph")),
+		GitHooksExisted:    knowledgesync.GraphifyGitHooksInstalled(project.Root),
 	}
 	seen := map[string]bool{}
 	add := func(relative string) error {
@@ -50,16 +80,10 @@ func newMigrationLog(project ProjectRef, preview catalog.TemplateInitializationP
 		log.Files = append(log.Files, snapshotFile{Path: relative, Existed: true, Content: data})
 		return nil
 	}
-	for _, write := range preview.Writes {
-		switch write.Action {
-		case "create", "update":
-			if err := add(write.RelativePath); err != nil {
-				return migrationLog{}, err
-			}
+	for _, relative := range relativePaths {
+		if err := add(relative); err != nil {
+			return migrationLog{}, err
 		}
-	}
-	if err := add("KnowledgeBase/Setting.yaml"); err != nil {
-		return migrationLog{}, err
 	}
 	return log, nil
 }
@@ -125,6 +149,13 @@ func (m *Migrator) restore(log migrationLog) error {
 			firstErr = err
 		}
 	}
+	// Uninstall first: it also edits .gitattributes, and the snapshot restore below then sets
+	// every file back to exactly its original content.
+	if !log.GitHooksExisted && knowledgesync.GraphifyGitHooksInstalled(log.Root) {
+		hookContext, cancel := context.WithTimeout(context.Background(), integrationTimeout)
+		remember(uninstallGitHooks(hookContext, m.runner(), log.Root))
+		cancel()
+	}
 	for _, file := range log.Files {
 		target := filepath.Join(log.Root, filepath.FromSlash(file.Path))
 		if !file.Existed {
@@ -142,11 +173,8 @@ func (m *Migrator) restore(log migrationLog) error {
 			remember(err)
 		}
 	}
-	if !log.GraphifyOutExisted {
+	if !log.SkipGraphifyOutCleanup && !log.GraphifyOutExisted {
 		rememberIfExists(&firstErr, os.RemoveAll(filepath.Join(log.Root, "graphify-out")))
-	}
-	if !log.CodeGraphExisted {
-		rememberIfExists(&firstErr, os.RemoveAll(filepath.Join(log.Root, ".codegraph")))
 	}
 	return firstErr
 }

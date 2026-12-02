@@ -14,7 +14,6 @@ import (
 
 type ServiceOptions struct {
 	Git            GitRunner
-	CodeGraph      CodeGraphClient
 	Graphify       StructureGraphClient
 	SourceIndexDir string
 	MapGenerator   func(root, head string, existing []knowledgemap.Domain) (*knowledgemap.Generator, error)
@@ -24,9 +23,8 @@ type ServiceOptions struct {
 }
 
 type Service struct {
-	git       GitRunner
-	codeGraph CodeGraphClient
-	graphify  StructureGraphClient
+	git      GitRunner
+	graphify StructureGraphClient
 
 	sourceIndexDir string
 	sourceIndexMu  sync.Mutex
@@ -58,9 +56,6 @@ func NewService(options ServiceOptions) *Service {
 	if options.Git == nil {
 		options.Git = ExecGitRunner{}
 	}
-	if options.CodeGraph == nil {
-		options.CodeGraph = NewCodeGraphCLI()
-	}
 	if options.Graphify == nil {
 		options.Graphify = NewGraphifyCLI()
 	}
@@ -69,7 +64,6 @@ func NewService(options ServiceOptions) *Service {
 	}
 	return &Service{
 		git:            options.Git,
-		codeGraph:      options.CodeGraph,
 		graphify:       options.Graphify,
 		sourceIndexDir: options.SourceIndexDir,
 		sourceIndexes:  map[string]*sourceindex.Index{},

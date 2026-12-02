@@ -61,12 +61,6 @@ func (m *Migrator) Preflight(ctx context.Context, project ProjectRef) PreflightR
 	report.Items = append(report.Items, preflightItem("graphify-mcp", "graphify MCP 依赖", true, mcpOK,
 		mcpDetail, "安装 graphify 的 MCP 依赖（mcp 包）"))
 
-	codegraphContext, codegraphCancel := context.WithTimeout(ctx, 15*time.Second)
-	_, codegraphErr := runner.Run(codegraphContext, root, "codegraph", "--version")
-	codegraphCancel()
-	report.Items = append(report.Items, preflightItem("codegraph", "CodeGraph", true, codegraphErr == nil,
-		errorDetail(codegraphErr, "CodeGraph 可用"), "安装 CodeGraph 并确认 codegraph --version 可用"))
-
 	generatorOK := m.generatorConfigured()
 	report.Items = append(report.Items, preflightItem("generator", "OpenWiki 生成器", false, generatorOK,
 		generatorDetail(generatorOK), "安装 OpenWiki 并配置其 provider（不影响迁移，只影响地图生成）"))

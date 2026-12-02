@@ -101,7 +101,6 @@ def main() -> None:
             "root: KnowledgeBase/project",
             "updateMode: proposal",
             "source: git-tracked",
-            "enabled: true",
         ],
     )
     expect(

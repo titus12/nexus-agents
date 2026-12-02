@@ -235,6 +235,8 @@ func (s *Service) runRegenerate(ctx context.Context, request ProjectRequest, job
 			return err
 		}
 		warnings = append(warnings, generator.Warnings...)
+		warnings = append(warnings, graphSeedWarnings(request.ProjectRoot, domains)...)
+		warnings = append(warnings, knowledgemap.LanguageWarnings(MapLanguage(request.ProjectRoot), domains)...)
 		if len(domains) == 0 {
 			return fmt.Errorf("OpenWiki produced no map domains")
 		}

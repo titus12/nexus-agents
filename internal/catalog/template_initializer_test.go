@@ -73,13 +73,16 @@ func TestApplyTemplateInitializationCreatesOnlyMissingFiles(t *testing.T) {
 		t.Fatalf("read project Codex config: %v", err)
 	}
 	for _, expected := range []string{
-		"[mcp_servers.codegraph]",
-		`command = "codegraph"`,
-		`args = ["serve", "--mcp"]`,
+		"[mcp_servers.graphify]",
+		`command = "graphify-mcp"`,
+		`args = ["--graph", "graphify-out/graph.json"]`,
 	} {
 		if !strings.Contains(string(config), expected) {
 			t.Fatalf("expected project Codex config to contain %q, got %s", expected, config)
 		}
+	}
+	if strings.Contains(string(config), "codegraph") {
+		t.Fatalf("project Codex config must not configure CodeGraph: %s", config)
 	}
 }
 
@@ -122,13 +125,16 @@ func TestApplyTemplateInitializationCreatesDotNetProfile(t *testing.T) {
 		t.Fatalf("read project Codex config: %v", err)
 	}
 	for _, expected := range []string{
-		"[mcp_servers.codegraph]",
-		`command = "codegraph"`,
-		`args = ["serve", "--mcp"]`,
+		"[mcp_servers.graphify]",
+		`command = "graphify-mcp"`,
+		`args = ["--graph", "graphify-out/graph.json"]`,
 	} {
 		if !strings.Contains(string(config), expected) {
 			t.Fatalf("expected project Codex config to contain %q, got %s", expected, config)
 		}
+	}
+	if strings.Contains(string(config), "codegraph") {
+		t.Fatalf("project Codex config must not configure CodeGraph: %s", config)
 	}
 	for _, forbidden := range []string{"model_provider", "model_catalog_json", "nexus-codex"} {
 		if strings.Contains(string(config), forbidden) {
@@ -215,7 +221,7 @@ func TestApplyTemplateInitializationMergesGitignoreAndKeepsProjectKnowledgeTrack
 	for _, expected := range []string{
 		"bin/",
 		"AGENTS.md",
-		".codegraph/",
+		"graphify-out/",
 		".opencode/",
 		"opencode.json",
 		"KnowledgeBase/*",
@@ -237,7 +243,7 @@ func TestApplyTemplateInitializationMergesGitignoreAndKeepsProjectKnowledgeTrack
 	assertInitializationAction(t, preview, ".gitignore", "unchanged")
 }
 
-func TestApplyTemplateInitializationMergesManagedCodeGraphMCPConfig(t *testing.T) {
+func TestApplyTemplateInitializationMergesManagedGraphifyMCPConfig(t *testing.T) {
 	target := t.TempDir()
 	configPath := filepath.Join(target, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
@@ -263,9 +269,9 @@ func TestApplyTemplateInitializationMergesManagedCodeGraphMCPConfig(t *testing.T
 	text := string(data)
 	for _, expected := range []string{
 		`model = "gpt-5.4"`,
-		"# >>> Nexus CodeGraph MCP >>>",
-		"[mcp_servers.codegraph]",
-		`args = ["serve", "--mcp"]`,
+		"# >>> Nexus Graphify MCP >>>",
+		"[mcp_servers.graphify]",
+		`args = ["--graph", "graphify-out/graph.json"]`,
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("expected project config to contain %q, got %s", expected, text)
@@ -277,12 +283,12 @@ func TestApplyTemplateInitializationMergesManagedCodeGraphMCPConfig(t *testing.T
 		ProjectType: TemplateProjectTypeGeneral,
 	})
 	if err != nil {
-		t.Fatalf("preview after CodeGraph MCP merge: %v", err)
+		t.Fatalf("preview after Graphify MCP merge: %v", err)
 	}
 	assertInitializationAction(t, preview, ".codex/config.toml", "unchanged")
 }
 
-func TestPreviewTemplateInitializationDoesNotOverwriteCustomCodeGraphMCPConfig(t *testing.T) {
+func TestApplyTemplateInitializationKeepsCustomCodeGraphMCPConfig(t *testing.T) {
 	target := t.TempDir()
 	configPath := filepath.Join(target, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
@@ -302,7 +308,7 @@ command = "custom-codegraph"
 	if err != nil {
 		t.Fatalf("preview template initialization: %v", err)
 	}
-	assertInitializationAction(t, preview, ".codex/config.toml", "conflict")
+	assertInitializationAction(t, preview, ".codex/config.toml", "update")
 
 	result, err := ApplyTemplateInitialization(TemplateInitializationInput{
 		TargetPath:  target,
@@ -311,10 +317,16 @@ command = "custom-codegraph"
 	if err != nil {
 		t.Fatalf("apply template initialization: %v", err)
 	}
-	assertInitializationAction(t, TemplateInitializationPreview{Writes: result.Writes}, ".codex/config.toml", "conflict")
+	assertInitializationAction(t, TemplateInitializationPreview{Writes: result.Writes}, ".codex/config.toml", "update")
 	data, err := os.ReadFile(configPath)
-	if err != nil || string(data) != custom {
-		t.Fatalf("custom project config should remain untouched, data=%q err=%v", data, err)
+	if err != nil {
+		t.Fatalf("read project config: %v", err)
+	}
+	if !strings.Contains(string(data), custom) {
+		t.Fatalf("a user-defined CodeGraph server is no longer managed and must be preserved:\n%s", data)
+	}
+	if !strings.Contains(string(data), "# >>> Nexus Graphify MCP >>>") {
+		t.Fatalf("graphify block was not added:\n%s", data)
 	}
 }
 
@@ -366,6 +378,9 @@ func TestPreviewTemplateInitializationIncludesCodingRulesByProjectType(t *testin
 					t.Fatalf("%s planned=%v, want %v", path, planned[path], want)
 				}
 			}
+			if want := tc.projectType == TemplateProjectTypeUnity; planned[".graphifyignore"] != want {
+				t.Fatalf(".graphifyignore planned=%v, want %v", planned[".graphifyignore"], want)
+			}
 		})
 	}
 }
@@ -384,7 +399,7 @@ func writeTemplateProvider(t *testing.T, root, provider string) {
 	}
 }
 
-func TestTemplateInitializationBothMCP(t *testing.T) {
+func TestTemplateInitializationGraphifyMCP(t *testing.T) {
 	cases := []struct {
 		name      string
 		setup     func(t *testing.T, target string)
@@ -436,10 +451,17 @@ func TestTemplateInitializationBothMCP(t *testing.T) {
 				t.Fatalf("decode opencode.json: %v", err)
 			}
 			mcp, _ := openCode["mcp"].(map[string]any)
-			codegraph, _ := mcp["codegraph"].(map[string]any)
 			graphify, _ := mcp["graphify"].(map[string]any)
-			if codegraph["enabled"] != true || graphify["enabled"] != true {
-				t.Fatalf("both structure tools must be enabled: %s", data)
+			if graphify["enabled"] != true {
+				t.Fatalf("graphify must be enabled: %s", data)
+			}
+			codegraph, hasCodeGraph := mcp["codegraph"].(map[string]any)
+			if testCase.name == "custom-open-code" {
+				if !hasCodeGraph || codegraph["enabled"] != false {
+					t.Fatalf("a user-defined codegraph entry must be preserved untouched: %s", data)
+				}
+			} else if hasCodeGraph {
+				t.Fatalf("Nexus must not add a codegraph entry: %s", data)
 			}
 			command, _ := graphify["command"].([]any)
 			if !containsStringValues(command, "graphify-mcp", "--graph", "graphify-out/graph.json") {
@@ -455,10 +477,11 @@ func TestTemplateInitializationBothMCP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, block := range []string{"# >>> Nexus CodeGraph MCP >>>", "# >>> Nexus Graphify MCP >>>"} {
-				if !strings.Contains(string(config), block) {
-					t.Fatalf("codex config missing %q:\n%s", block, config)
-				}
+			if !strings.Contains(string(config), "# >>> Nexus Graphify MCP >>>") {
+				t.Fatalf("codex config missing the graphify block:\n%s", config)
+			}
+			if strings.Contains(string(config), "CodeGraph") {
+				t.Fatalf("codex config must not contain a CodeGraph block:\n%s", config)
 			}
 
 			var mcpDocument map[string]any
@@ -470,28 +493,25 @@ func TestTemplateInitializationBothMCP(t *testing.T) {
 				t.Fatalf("decode .mcp.json: %v", err)
 			}
 			servers, _ := mcpDocument["mcpServers"].(map[string]any)
-			if servers["codegraph"] == nil || servers["graphify"] == nil {
-				t.Fatalf(".mcp.json missing structure servers: %s", mcpData)
+			if servers["graphify"] == nil || servers["codegraph"] != nil {
+				t.Fatalf(".mcp.json must contain graphify and no codegraph: %s", mcpData)
 			}
 
 			ignore, err := os.ReadFile(filepath.Join(target, ".gitignore"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, expected := range []string{".codegraph/", "graphify-out/", ".mcp.json"} {
+			for _, expected := range []string{"graphify-out/", ".mcp.json"} {
 				if !strings.Contains(string(ignore), expected) {
 					t.Fatalf(".gitignore missing %q:\n%s", expected, ignore)
 				}
 			}
-
-			rule, err := os.ReadFile(filepath.Join(target, ".claude", "rules", "structure-query-routing.md"))
-			if err != nil {
-				t.Fatalf("read structure-query-routing rule: %v", err)
+			if strings.Contains(string(ignore), ".codegraph/") {
+				t.Fatalf(".gitignore must no longer manage .codegraph/:\n%s", ignore)
 			}
-			for _, expected := range []string{"graphify", "CodeGraph", "No unique node match", "非空但不全"} {
-				if !strings.Contains(string(rule), expected) {
-					t.Fatalf("routing rule missing %q:\n%s", expected, rule)
-				}
+
+			if _, err := os.Stat(filepath.Join(target, ".claude", "rules", "structure-query-routing.md")); !os.IsNotExist(err) {
+				t.Fatalf("the retired structure-query-routing rule must not be initialized, err=%v", err)
 			}
 		})
 	}

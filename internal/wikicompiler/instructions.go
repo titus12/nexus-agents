@@ -26,7 +26,7 @@ func BuildInstructions(input CompileInput) string {
 	builder.WriteString("## Purpose\n\n")
 	builder.WriteString("Code is the source of truth; this knowledge is a map that tells a reader where to look. Each page answers: where the relevant code, tests, and related documents are, what the scope and boundary are, which constraints are backed by evidence, and what to verify after a change. Design intent (the why) lives in requirement, implementation, and decision documents; point to them instead of guessing. Content that reading the source reveals quickly does not belong here, and stale or invented detail is worse than missing detail.\n\n")
 	builder.WriteString("## Source precedence\n\n")
-	builder.WriteString("1. Current source code, configuration, schemas, contracts, and CodeGraph facts.\n")
+	builder.WriteString("1. Current source code, configuration, schemas, contracts, and graphify structure facts.\n")
 	builder.WriteString("2. Repository-owned ADRs, docs, and approved existing project knowledge.\n")
 	builder.WriteString("3. Run-scoped Feishu/external references as auxiliary intent only.\n")
 	builder.WriteString("4. AI inference, clearly labeled and never presented as current fact without evidence.\n\n")

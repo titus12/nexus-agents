@@ -42,14 +42,6 @@ type InfrastructureItem struct {
 	Output        string `json:"output,omitempty"`
 }
 
-type CodeGraphSetup struct {
-	ProjectPath string `json:"projectPath"`
-	IndexPath   string `json:"indexPath,omitempty"`
-	Version     string `json:"version,omitempty"`
-	Initialized bool   `json:"initialized"`
-	Action      string `json:"action"`
-}
-
 type InfrastructureServiceOptions struct {
 	Runner     InfrastructureCommandRunner
 	RTKUpdater InfrastructureUpdater
@@ -90,7 +82,6 @@ type InfrastructureService struct {
 	rtkUpdater        InfrastructureUpdater
 	toolRoot          string
 	mu                sync.Mutex
-	codeGraphMu       sync.Mutex
 	installedOptional map[string]bool
 	resolver          InfrastructureGitHubResolver
 	registryPath      string
@@ -132,83 +123,6 @@ func NewInfrastructureService(options InfrastructureServiceOptions) *Infrastruct
 	return service
 }
 
-type codeGraphStatus struct {
-	Initialized bool   `json:"initialized"`
-	Version     string `json:"version"`
-	ProjectPath string `json:"projectPath"`
-	IndexPath   string `json:"indexPath"`
-}
-
-func (s *InfrastructureService) EnsureCodeGraph(projectRoot string) (CodeGraphSetup, error) {
-	absolutePath, err := filepath.Abs(strings.TrimSpace(projectRoot))
-	if err != nil {
-		return CodeGraphSetup{}, fmt.Errorf("resolve CodeGraph project path: %w", err)
-	}
-	stat, err := os.Stat(absolutePath)
-	if err != nil {
-		return CodeGraphSetup{}, fmt.Errorf("stat CodeGraph project path: %w", err)
-	}
-	if !stat.IsDir() {
-		return CodeGraphSetup{}, fmt.Errorf("CodeGraph project path %s is not a directory", absolutePath)
-	}
-
-	s.codeGraphMu.Lock()
-	defer s.codeGraphMu.Unlock()
-
-	status, err := s.codeGraphStatus(absolutePath)
-	if err != nil {
-		return CodeGraphSetup{}, err
-	}
-	action := "sync"
-	if !status.Initialized {
-		action = "init"
-	}
-	if _, err := s.runner.Run("codegraph", action, absolutePath); err != nil {
-		return CodeGraphSetup{
-			ProjectPath: absolutePath,
-			IndexPath:   status.IndexPath,
-			Version:     status.Version,
-			Initialized: status.Initialized,
-			Action:      action,
-		}, fmt.Errorf("CodeGraph %s %s: %w", action, absolutePath, err)
-	}
-
-	status, err = s.codeGraphStatus(absolutePath)
-	if err != nil {
-		return CodeGraphSetup{}, err
-	}
-	if !status.Initialized {
-		return CodeGraphSetup{
-			ProjectPath: absolutePath,
-			IndexPath:   status.IndexPath,
-			Version:     status.Version,
-			Action:      action,
-		}, fmt.Errorf("CodeGraph remains uninitialized after %s", action)
-	}
-	if status.ProjectPath == "" {
-		status.ProjectPath = absolutePath
-	}
-	return CodeGraphSetup{
-		ProjectPath: status.ProjectPath,
-		IndexPath:   status.IndexPath,
-		Version:     status.Version,
-		Initialized: true,
-		Action:      action,
-	}, nil
-}
-
-func (s *InfrastructureService) codeGraphStatus(projectRoot string) (codeGraphStatus, error) {
-	output, err := s.runner.Run("codegraph", "status", projectRoot, "--json")
-	if err != nil {
-		return codeGraphStatus{}, fmt.Errorf("CodeGraph status %s: %w", projectRoot, err)
-	}
-	var status codeGraphStatus
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &status); err != nil {
-		return codeGraphStatus{}, fmt.Errorf("decode CodeGraph status: %w", err)
-	}
-	return status, nil
-}
-
 func (s *InfrastructureService) Items() []InfrastructureItem {
 	items := infrastructureDefinitions()
 	for index := range items {
@@ -243,14 +157,6 @@ func (s *InfrastructureService) Check(id string) (InfrastructureItem, bool, erro
 		return InfrastructureItem{}, false, nil
 	}
 	item = s.withLocalStatus(item)
-	if id == "codegraph" {
-		output, err := s.runner.Run("codegraph", "upgrade", "--check")
-		item.Output = strings.TrimSpace(output)
-		if err != nil {
-			item.Status = "unhealthy"
-			item.Output = strings.TrimSpace(output + "\n" + err.Error())
-		}
-	}
 	return item, true, nil
 }
 
@@ -394,19 +300,6 @@ func infrastructureDefinitions() []InfrastructureItem {
 			Installable:    true,
 		},
 		{
-			ID:             "codegraph",
-			Name:           "Codegraph",
-			Kind:           "code_context",
-			Status:         "unknown",
-			Summary:        "Code graph, call-chain, impact analysis, and MCP retrieval.",
-			Description:    "Codegraph builds a project index that lets agents search symbols, inspect callers/callees, and estimate impact without blindly reading large folders. It is the main context-reduction layer for code understanding workflows.",
-			GitHubURL:      "https://github.com/colbymchenry/codegraph",
-			InstallCommand: "npm i -g @colbymchenry/codegraph",
-			CommonCommands: []string{"codegraph init -i", "codegraph status", "codegraph sync", "codegraph upgrade --check", "codegraph upgrade"},
-			Source:         "built_in",
-			Installable:    true,
-		},
-		{
 			ID:             "openwiki",
 			Name:           "OpenWiki",
 			Kind:           "knowledge_compiler",
@@ -453,10 +346,9 @@ func infrastructureDefinition(id string) (InfrastructureItem, bool) {
 
 func infrastructureInstallCommand(id string) ([]string, bool) {
 	commands := map[string][]string{
-		"rtk":       {"npm", "install", "-g", "rtk"},
-		"codegraph": {"npm", "install", "-g", "@colbymchenry/codegraph"},
-		"openwiki":  {"npm", "install", "--global", "openwiki@0.3.3"},
-		"repomix":   {"npm", "install", "-g", "repomix"},
+		"rtk":      {"npm", "install", "-g", "rtk"},
+		"openwiki": {"npm", "install", "--global", "openwiki@0.3.3"},
+		"repomix":  {"npm", "install", "-g", "repomix"},
 	}
 	command, ok := commands[id]
 	return command, ok
@@ -464,9 +356,8 @@ func infrastructureInstallCommand(id string) ([]string, bool) {
 
 func infrastructureUpdateCommand(id string) ([]string, bool) {
 	commands := map[string][]string{
-		"codegraph": {"codegraph", "upgrade"},
-		"openwiki":  {"npm", "install", "--global", "openwiki@0.3.3"},
-		"repomix":   {"npm", "update", "-g", "repomix"},
+		"openwiki": {"npm", "install", "--global", "openwiki@0.3.3"},
+		"repomix":  {"npm", "update", "-g", "repomix"},
 	}
 	command, ok := commands[id]
 	return command, ok

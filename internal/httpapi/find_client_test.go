@@ -14,6 +14,31 @@ import (
 	"nexus-agents/internal/knowledgesync"
 )
 
+const findClientMapFixture = `---
+managedBy: nexus-map
+id: alpha
+description: Alpha map domain
+navigation:
+  - id: alpha-rule
+    title: Alpha rule entry
+    status: fresh
+    basis: c1
+    queries:
+      - alphamapmarker
+    targets:
+      - kind: source
+        path: docs/guide.md
+        symbol: AlphaRule
+        purpose: Start here
+        hash: abc
+      - kind: source
+        path: src/Alpha.cs
+        symbol: AlphaService.Compute
+        purpose: Read the compute entry
+        hash: abc
+---
+`
+
 func TestFindKnowledgeClientScript(t *testing.T) {
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
@@ -58,7 +83,7 @@ func TestFindKnowledgeClientScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(args ...string) any {
+	runText := func(args ...string) string {
 		t.Helper()
 		commandArgs := append([]string{scriptPath}, args...)
 		commandArgs = append(commandArgs, "--endpoint", server.URL)
@@ -68,14 +93,65 @@ func TestFindKnowledgeClientScript(t *testing.T) {
 		if err != nil {
 			t.Fatalf("find-knowledge.mjs %v: %v\n%s", args, err, output)
 		}
+		return string(output)
+	}
+	run := func(args ...string) any {
+		t.Helper()
+		output := runText(args...)
 		var payload any
-		if err := json.Unmarshal(output, &payload); err != nil {
+		if err := json.Unmarshal([]byte(output), &payload); err != nil {
 			t.Fatalf("decode script output: %v\n%s", err, output)
 		}
 		return payload
 	}
 
-	first, _ := run("--query", "alphawordmarker").(map[string]any)
+	// The default output is the markdown an agent reads directly, not escaped JSON.
+	text := runText("--query", "alphawordmarker")
+	if json.Valid([]byte(text)) || !strings.Contains(text, "docs/guide.md:") || !strings.Contains(text, "alphawordmarker is the Alpha rule.") {
+		t.Fatalf("default output must be readable markdown with the raw hit:\n%s", text)
+	}
+	if !strings.Contains(text, rootA) {
+		t.Fatalf("default output must list the searched project root:\n%s", text)
+	}
+
+	// Map seeds are handed to graphify only when the project has a graph to expand them in.
+	writeHTTPTestFile(t, rootA, "KnowledgeBase/project/domains/alpha/index.md", findClientMapFixture)
+	writeHTTPTestFile(t, rootA, "src/Alpha.cs", "namespace Alpha\n{\n    public sealed class AlphaService\n    {\n        private int _limit = 128;\n\n        public int Compute(\n            int a,\n            int b = 3)\n        {\n            return a + b;\n        }\n    }\n}\n")
+	withoutGraph := runText("--query", "alphamapmarker")
+	if !strings.Contains(withoutGraph, "docs/guide.md::AlphaRule") || strings.Contains(withoutGraph, "graphify") {
+		t.Fatalf("map hit without a graph must not suggest graphify:\n%s", withoutGraph)
+	}
+	// A map seed carries its declaration so a signature question needs no extra file read.
+	if !strings.Contains(withoutGraph, "src/Alpha.cs::AlphaService.Compute") || !strings.Contains(withoutGraph, "public int Compute( int a, int b = 3)") {
+		t.Fatalf("map seed must be followed by its declaration lines:\n%s", withoutGraph)
+	}
+	// A seed whose symbol is not found in the file (docs/guide.md has no AlphaRule declaration) stays a bare pointer.
+	if got := strings.Count(withoutGraph, "↳"); got != 1 {
+		t.Fatalf("only the seed with a real declaration may get a snippet, got %d:\n%s", got, withoutGraph)
+	}
+	writeHTTPTestFile(t, rootA, "graphify-out/graph.json", "{}")
+	withGraph := runText("--query", "alphamapmarker")
+	if !strings.Contains(withGraph, "graphify") || !strings.Contains(withGraph, "路径::符号") {
+		t.Fatalf("map hit with a graph must hand the seeds to graphify:\n%s", withGraph)
+	}
+	// Direct references use depth=1; deeper traversal is indirect. An empty graphify result falls back to one
+	// text search instead of reading the file blindly.
+	for _, want := range []string{"depth=1", "间接", "Grep", "No unique node match"} {
+		if !strings.Contains(withGraph, want) {
+			t.Fatalf("graphify next step must mention %q:\n%s", want, withGraph)
+		}
+	}
+	if strings.Contains(withGraph, "直接读该文件") {
+		t.Fatalf("graphify next step must not tell the agent to skip the text-search fallback:\n%s", withGraph)
+	}
+	if strings.Contains(strings.ToLower(withGraph), "codegraph") {
+		t.Fatalf("CodeGraph is retired and must not be suggested:\n%s", withGraph)
+	}
+	if noMap := runText("--query", "alphawordmarker"); strings.Contains(noMap, "graphify") {
+		t.Fatalf("raw-only result must not suggest graphify seeds:\n%s", noMap)
+	}
+
+	first, _ := run("--query", "alphawordmarker", "--json").(map[string]any)
 	markdown, _ := first["loadedKnowledgeMarkdown"].(string)
 	if !strings.Contains(markdown, "docs/guide.md:") || !strings.Contains(markdown, "alphawordmarker") {
 		t.Fatalf("raw hit missing from client output: %#v", first)
@@ -92,7 +168,7 @@ func TestFindKnowledgeClientScript(t *testing.T) {
 		t.Fatalf("projectRoots missing the current project: %#v", projectRoots)
 	}
 
-	second, _ := run("--query", "Project Beta betawordmarker").(map[string]any)
+	second, _ := run("--query", "Project Beta betawordmarker", "--json").(map[string]any)
 	projectRoots, _ = second["projectRoots"].(map[string]any)
 	if _, ok := projectRoots["proj-b"]; !ok {
 		t.Fatalf("named project root missing: %#v", projectRoots)
