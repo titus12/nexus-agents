@@ -161,6 +161,57 @@ func TestNavigationPlanDropsDomainWithoutManifestPaths(t *testing.T) {
 	}
 }
 
+func TestNavigationPlanKeepsExistingDomainSlug(t *testing.T) {
+	project := initRepository(t)
+	writeFile(t, project, "events.go", "package events\nfunc Report() {}\n")
+	runGit(t, project, "add", ".")
+	runGit(t, project, "commit", "-m", "initial")
+	var plannerInstructions string
+	runner := funcCommandRunner(func(directory string, args []string) (CommandResult, error) {
+		prompt := args[len(args)-1]
+		switch {
+		case strings.Contains(prompt, "Plan navigation"):
+			data, err := os.ReadFile(filepath.Join(directory, "openwiki", "INSTRUCTIONS.md"))
+			if err != nil {
+				return CommandResult{}, err
+			}
+			plannerInstructions = string(data)
+			// The planner ignores the reuse instruction and rewords the slug.
+			writeFile(t, directory, "openwiki/PLAN.json", `{"domains":[{"slug":"event-reporting","title":"事件上报","summary":"Find the report entrypoint","paths":["events.go"]}]}`)
+		case strings.Contains(prompt, "Write only the navigation frontmatter"):
+			if !strings.Contains(prompt, "/domains/events/domain.md") {
+				return CommandResult{}, fmt.Errorf("planner dropped the existing slug: %s", prompt)
+			}
+			writeFile(t, directory, "openwiki/domains/events/domain.md", string(existingNavigationPage("事件上报", "events.go")))
+		default:
+			return CommandResult{}, fmt.Errorf("unexpected prompt: %s", prompt)
+		}
+		return CommandResult{}, nil
+	})
+	provider := NewOpenWiki()
+	provider.Runner = runner
+	provider.DomainConcurrency = 1
+	bundle, err := provider.Initialize(context.Background(), CompileInput{
+		Navigation: true, ProjectID: "p", RunID: "r", ProjectRoot: project, Revision: "HEAD", DataRoot: t.TempDir(),
+		KnowledgeRoot: "KnowledgeBase/project", ScanManifest: []string{"events.go"}, Timeout: time.Minute,
+		ExistingKnowledge: map[string][]byte{
+			"KnowledgeBase/project/domains/events/index.md": existingNavigationPage("事件上报", "events.go"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plannerInstructions, "`events`") {
+		t.Fatalf("plan instructions do not list the existing slug:\n%s", plannerInstructions)
+	}
+	if _, ok := bundle.Files[ProjectDirectory+"/events/index.md"]; !ok {
+		t.Fatalf("the existing Domain slug did not survive regeneration: %v", bundle.Paths)
+	}
+	if len(bundle.Warnings) == 0 || !strings.Contains(strings.Join(bundle.Warnings, "\n"), "event-reporting") {
+		t.Fatalf("the reused slug should be reported, warnings = %#v", bundle.Warnings)
+	}
+}
+
 func TestOpenWikiCompactsOversizedNavigationWithoutModelRepair(t *testing.T) {
 	project := initRepository(t)
 	const sourcePath = "events.go"

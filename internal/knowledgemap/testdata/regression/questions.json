@@ -1,0 +1,90 @@
+{
+  "description": "固定中文回归问题集：用真实用户问法检查知识地图能否把问题排到正确领域。断言只看领域（不看条目或文件路径），否则模型正常改写标题、拆分目录时会被误报。默认要求第一个命中就属于期望领域；确实有多个合理领域的问题才放宽到前三。新增问题前先确认它描述的是本仓库真实能力，而不是为了迁就现有地图措辞。",
+  "questions": [
+    {
+      "query": "仓库扫描是怎么做的",
+      "domain": "knowledgebase",
+      "note": "扫描与索引入口"
+    },
+    {
+      "query": "为什么搜不到某个文件",
+      "domain": "knowledgebase",
+      "maxRank": 3,
+      "note": "索引缺失的常见症状，可落在扫描或路由条目"
+    },
+    {
+      "query": "提交代码之后知识地图会自动更新吗",
+      "domain": "knowledgebase"
+    },
+    {
+      "query": "知识条目什么时候会过期",
+      "domain": "knowledgebase"
+    },
+    {
+      "query": "生成的知识提案怎么审核",
+      "domain": "knowledgebase"
+    },
+    {
+      "query": "检索结果怎么拼进上下文",
+      "domain": "knowledgebase"
+    },
+    {
+      "query": "模型请求走哪个供应商",
+      "domain": "model-routing"
+    },
+    {
+      "query": "Codex 协议怎么转成 Anthropic",
+      "domain": "model-routing"
+    },
+    {
+      "query": "模型调用超时在哪里看",
+      "domain": "model-routing"
+    },
+    {
+      "query": "中书省怎么审方案",
+      "domain": "review-orchestration"
+    },
+    {
+      "query": "门下省代码审查怎么分组",
+      "domain": "review-orchestration"
+    },
+    {
+      "query": "审查流程卡住了怎么恢复",
+      "domain": "review-orchestration",
+      "maxRank": 3,
+      "note": "状态机与诊断都可能被命中"
+    },
+    {
+      "query": "项目里的规则改动要不要同步到模板",
+      "domain": "template-management"
+    },
+    {
+      "query": "新项目初始化 AI 配置会覆盖哪些文件",
+      "domain": "template-management"
+    },
+    {
+      "query": "Nexus 服务启动失败端口被占用",
+      "domain": "runtime-platform"
+    },
+    {
+      "query": "Web 控制台怎么打开",
+      "domain": "runtime-platform"
+    },
+    {
+      "query": "项目列表和本地路径怎么绑定",
+      "domain": "runtime-platform"
+    },
+    {
+      "query": "工作流跑失败怎么恢复",
+      "domain": "workflow-evaluation"
+    },
+    {
+      "query": "评估结果为什么变了",
+      "domain": "workflow-evaluation"
+    },
+    {
+      "query": "学习用例是怎么生成的",
+      "domain": "workflow-evaluation"
+    }
+  ]
+}

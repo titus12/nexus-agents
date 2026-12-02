@@ -189,14 +189,14 @@ func (o *OpenWiki) compileByDomain(ctx context.Context, input CompileInput, work
 func (o *OpenWiki) planDomains(ctx context.Context, input CompileInput, workspace Workspace, cache domainCache) (domainPlan, error) {
 	if !input.IgnorePlanCache {
 		if plan, ok := cache.loadPlan(); ok {
-			return plan, nil
+			return stabilizePlanSlugs(plan, existingDomains(input), input.SourceChanges), nil
 		}
 	}
 	reportProgress(input, 0, 0, "正在规划知识领域")
 	timeout := firstPositive(input.Timeout, defaultPlanTimeout)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	prompt := planPrompt()
+	prompt := planPrompt(existingDomains(input))
 	if input.Navigation {
 		prompt = "Plan navigation. Read the Step 1 contract in openwiki/INSTRUCTIONS.md, then write only openwiki/PLAN.json."
 	}
@@ -221,6 +221,7 @@ func (o *OpenWiki) planDomains(ctx context.Context, input CompileInput, workspac
 	if err != nil {
 		return domainPlan{}, err
 	}
+	plan = stabilizePlanSlugs(plan, existingDomains(input), input.SourceChanges)
 	if err := cache.savePlan(plan); err != nil {
 		return domainPlan{}, err
 	}
@@ -552,13 +553,16 @@ func parseDomainPlan(data []byte, manifest []string) (domainPlan, error) {
 	return domainPlan{Domains: domains}, nil
 }
 
-func planPrompt() string {
-	return "Planning pass only. Do not write any documentation yet. " +
+func planPrompt(existing []existingDomain) string {
+	var builder strings.Builder
+	builder.WriteString("Planning pass only. Do not write any documentation yet. " +
 		"Read openwiki/INSTRUCTIONS.md and inspect the repository files it lists, then identify the project's stable core capabilities following the Nexus OKF output contract. " +
 		"Write exactly one file, openwiki/PLAN.json, with this shape: " +
 		`{"domains":[{"slug":"english-kebab-case","title":"short title","summary":"one sentence","paths":["manifest paths that mainly support this domain"]}]}. ` +
 		fmt.Sprintf("Use between 3 and %d domains. ", maxPlannedDomains) +
-		"Every path must be copied verbatim from the scan manifest. Do not write any other file."
+		"Every path must be copied verbatim from the scan manifest. Do not write any other file.")
+	writeExistingDomains(&builder, existing)
+	return builder.String()
 }
 
 func domainPrompt(plan domainPlan, domain plannedDomain, language string) string {

@@ -27,6 +27,7 @@ func navigationPlanInstructions(input CompileInput) string {
 		fmt.Fprintf(&b, "Write titles and summaries in %s; slugs and paths keep their original identifiers.\n", input.Language)
 	}
 	writeNavigationHints(&b, input)
+	writeExistingDomains(&b, existingDomains(input))
 	writeNavigationManifest(&b, input.ScanManifest, input.SourceChanges, "Allowed source manifest")
 	return b.String()
 }
