@@ -3,7 +3,8 @@ name: OpenWiki Update
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 8 * * *"
+    # GitHub cron 只认 UTC：UTC 18:00 = 北京时间次日 02:00。
+    - cron: "0 18 * * *"
 
 permissions:
   contents: write
