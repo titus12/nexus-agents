@@ -434,7 +434,7 @@ func TestBtdGameServerTemplateInventory(t *testing.T) {
 	getJSON(t, server, "/api/templates/skills", &skills)
 	assertTemplateIDs(t, "skills", skills, []string{
 		"review-feedback",
-		"nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance",
+		"nexus-knowledge-retrieval",
 	})
 	for _, skill := range skills {
 		if strings.HasPrefix(skill.SourcePaths[0], "templates/.claude/skills/go-") {

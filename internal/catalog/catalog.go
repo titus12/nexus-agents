@@ -1796,20 +1796,6 @@ func btdSkillTemplates() []TemplateItem {
 			applicableAgents: []string{},
 			updatedAt:        "2026-07-20 00:00",
 		},
-		{
-			id:               "kb-system-curator",
-			summary:          "将经过代码与知识检索验证的稳定系统知识，整理为需用户确认后才写入的 KnowledgeBase 更新。",
-			content:          "先检索、再窄范围探索和拆解；先给知识库入库计划，获得用户确认后才编辑 KnowledgeBase。",
-			applicableAgents: []string{},
-			updatedAt:        "2026-07-15 00:00",
-		},
-		{
-			id:               "kb-maintenance",
-			summary:          "以报告模式维护项目 KnowledgeBase：检查 OKF 元数据、链接、路由、陈旧内容、体积和重复硬规则。",
-			content:          "默认只读审计并提出维护建议；未获得用户批准时不重写硬规则或业务知识。",
-			applicableAgents: []string{},
-			updatedAt:        "2026-07-15 18:40",
-		},
 	}
 
 	items := make([]TemplateItem, 0, len(specs))
@@ -1877,7 +1863,7 @@ func btdRuleTemplatePath(id string) string {
 
 func btdSkillTemplatePath(id string) string {
 	switch id {
-	case "nexus-knowledge-retrieval", "kb-system-curator", "kb-maintenance":
+	case "nexus-knowledge-retrieval":
 		return "templates/.agents/skills/" + id + "/SKILL.md"
 	default:
 		return "templates/.claude/skills/" + id + "/SKILL.md"

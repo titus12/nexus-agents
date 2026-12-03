@@ -215,6 +215,21 @@ const emptyLibrary: TemplateLibrary = {
 
 const activePage = ref<Page>("projects");
 const selectedProjectId = ref("");
+const COLLAPSED_PROJECTS_STORAGE_KEY = "nexus.sidebar.collapsed-projects";
+
+function readCollapsedProjectIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_PROJECTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((value): value is string => typeof value === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+const collapsedProjectIds = ref<Set<string>>(readCollapsedProjectIds());
 const loading = ref(true);
 const error = ref("");
 const toast = ref("");
@@ -950,8 +965,41 @@ function syncProjectGroupSelection(projectId: string) {
   projectGroupMembershipIds.value = groups.map((group) => group.id);
 }
 
+function isProjectExpanded(projectId: string) {
+  return !collapsedProjectIds.value.has(projectId);
+}
+
+function persistCollapsedProjectIds() {
+  try {
+    window.localStorage.setItem(COLLAPSED_PROJECTS_STORAGE_KEY, JSON.stringify([...collapsedProjectIds.value]));
+  } catch {
+    // Storage may be unavailable (private mode); the collapse still works for this session.
+  }
+}
+
+function setProjectExpanded(projectId: string, expanded: boolean) {
+  const next = new Set(collapsedProjectIds.value);
+  if (expanded) next.delete(projectId);
+  else next.add(projectId);
+  collapsedProjectIds.value = next;
+  persistCollapsedProjectIds();
+}
+
+function expandProjectTree(projectId: string) {
+  if (!isProjectExpanded(projectId)) setProjectExpanded(projectId, true);
+}
+
+function toggleProjectTree(projectId: string) {
+  setProjectExpanded(projectId, !isProjectExpanded(projectId));
+}
+
+function handleProjectRootClick(projectId: string) {
+  toggleProjectTree(projectId);
+}
+
 function openProject(projectId: string) {
   selectedProjectId.value = projectId;
+  expandProjectTree(projectId);
   syncProjectGroupSelection(projectId);
   activePage.value = "project-detail";
   drawerMode.value = null;
@@ -2487,18 +2535,21 @@ onMounted(loadData);
         </button>
       </div>
       <div class="project-list">
-        <div v-for="project in projects" :key="project.id" class="project-tree-item">
+        <div v-for="project in projects" :key="project.id" class="project-tree-item" :class="{ collapsed: !isProjectExpanded(project.id) }">
           <button
             class="project-entry project-root"
             :class="{ active: selectedProjectId === project.id && activePage.startsWith('project-') }"
             type="button"
-            @click="openProject(project.id)"
+            :aria-expanded="isProjectExpanded(project.id)"
+            :title="isProjectExpanded(project.id) ? '收起子项' : '展开子项'"
+            @click="handleProjectRootClick(project.id)"
           >
+            <span class="project-caret" aria-hidden="true"></span>
             <span class="project-dot" :class="project.status"></span>
             <span class="project-name">{{ project.name }}</span>
             <span class="project-mini">{{ project.configSummary.agents }}</span>
           </button>
-          <div class="project-children">
+          <div v-show="isProjectExpanded(project.id)" class="project-children">
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-detail' }" type="button" @click="openProject(project.id)">Overview</button>
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-agents' }" type="button" @click="openProjectResource(project.id, 'project-agents')">Agents</button>
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-rules' }" type="button" @click="openProjectResource(project.id, 'project-rules')">Rules</button>

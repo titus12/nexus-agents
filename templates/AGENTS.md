@@ -93,3 +93,15 @@ Read the authoritative source instead of copying its content into this file.
 - For bugs, reproduce and confirm the root cause before changing behavior; do not apply speculative fixes.
 - When the code scope is unclear, locate the relevant symbols and call paths before reading or editing broadly.
 - Before reading a large file, state why it is needed and read only the relevant sections when possible.
+
+## graphify
+
+The knowledge graph lives in graphify-out/ (god nodes, community structure, cross-file relationships).
+
+When the user types `/graphify`, use the installed graphify skill first.
+
+Rules:
+- Before grep or reading source to locate code, run `graphify query "<question>"`. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for a concept. Read raw files only for lines the graph already located. Put this rule in every subagent prompt that explores code.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review.
+- Dirty graphify-out/ files are normal; they are not a reason to skip graphify.
+- Git hooks rebuild the graph after commit, checkout, merge and rebase. Run `graphify update .` (incremental, a few seconds) only when you must query the graph about uncommitted changes, once per batch of edits and never after every edit.
