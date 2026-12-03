@@ -723,3 +723,49 @@ func TestMigrateMapFailureKeepsResult(t *testing.T) {
 		t.Fatalf("knowledgeBase.reason = %q", retrieval.Diagnostics.Searched[0].KnowledgeBase.Reason)
 	}
 }
+
+// outputRunner returns fixed output, for error-text tests that do not need the whole fake CLI.
+type outputRunner struct {
+	output []byte
+	err    error
+}
+
+func (r outputRunner) Run(context.Context, string, string, ...string) ([]byte, error) {
+	return r.output, r.err
+}
+
+// A killed graphify build surfaces as an ordinary exit error (on Windows, "exit status 1"), so
+// the timeout has to be recognised from the context and reported as a timeout with a way out.
+func TestGraphBuildTimeoutIsReportedAsTimeout(t *testing.T) {
+	migrator := newTestMigrator(t, newFakeRunner(), t.TempDir(), func(options *MigratorOptions) {
+		options.GraphBuildLimit = time.Minute
+	})
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := migrator.buildGraph(expired, t.TempDir())
+	if err == nil {
+		t.Fatal("buildGraph() error = nil, want a timeout")
+	}
+	for _, want := range []string{"timed out", knowledgesync.GraphBuildLimitEnv} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to mention %q", err, want)
+		}
+	}
+}
+
+func TestGraphBuildFailureKeepsOutputTail(t *testing.T) {
+	migrator := newTestMigrator(t, outputRunner{
+		output: []byte("AST extraction: 4105/4105\n" + strings.Repeat("warning about a skipped file\n", 40) + "Error: cannot write graph.json"),
+		err:    errors.New("exit status 1"),
+	}, t.TempDir(), nil)
+	err := migrator.buildGraph(context.Background(), t.TempDir())
+	if err == nil {
+		t.Fatal("buildGraph() error = nil, want the runner error")
+	}
+	if !strings.Contains(err.Error(), "cannot write graph.json") {
+		t.Fatalf("error = %q, want the last output line", err)
+	}
+	if strings.Contains(err.Error(), "AST extraction") {
+		t.Fatalf("error = %q, must not report the first output line", err)
+	}
+}

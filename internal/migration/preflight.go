@@ -175,9 +175,19 @@ func (m *Migrator) checkGraphifyMCP(ctx context.Context, runner Runner, root str
 func plainOutput(value string) string { return strings.TrimSpace(value) }
 
 func boundedText(value string, limit int) string {
-	value = strings.TrimSpace(value)
-	if limit <= 0 || len(value) <= limit {
-		return value
+	runes := []rune(strings.TrimSpace(value))
+	if limit <= 0 || len(runes) <= limit {
+		return string(runes)
 	}
-	return value[:limit] + "..."
+	return string(runes[:limit]) + "..."
+}
+
+// boundedOutputTail keeps the end of a command's output. A failing process reports the cause
+// last, after pages of progress and warning lines, so the head is the part not worth keeping.
+func boundedOutputTail(value string, limit int) string {
+	runes := []rune(strings.TrimSpace(value))
+	if limit <= 0 || len(runes) <= limit {
+		return string(runes)
+	}
+	return "..." + string(runes[len(runes)-limit:])
 }

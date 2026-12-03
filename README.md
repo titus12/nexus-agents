@@ -240,8 +240,8 @@ GET  /proxy/codex/v1/models
 
 - **原文索引**：按 Git 跟踪的源码与 Markdown 建立本地索引，`GET /api/projects/{id}/knowledge/retrieve?q=...` 返回原文命中、地图命中与诊断。
 - **结构工具**：项目使用 graphify，并安装它的官方助手集成：`graphify claude|codex|opencode install` 向 `AGENTS.md` 写入 graphify 段落并注册各助手的提示 hook，`graphify hook install` 在提交、切换分支时自动重建图。Nexus 同时配置 graphify MCP，图常驻内存、毫秒级响应，优先使用；CLI 每次调用都要重新加载整张图。CodeGraph 已移除，老项目迁移时清理其配置与 `.codegraph/` 索引。
-- **轻量地图**：只存“问题 → 文件 + 符号 + 用途”，位于 `KnowledgeBase/project/domains/<domain-id>/index.md`。后台任务在每次提交后校验、修复并把变化的条目标为过期；重写通过确定性闸门，引用不存在的路径或符号不会写入。
-- **迁移与状态**：老项目在前端知识库页检查依赖并一键迁移；`knowledge/status` 汇总图谱、原文索引、地图和最近自动任务；`knowledge/map/regenerate` 重新生成地图，成功后才整体取代旧文档。
+- **轻量地图**：只存“问题 → 文件 + 符号 + 用途”，位于 `KnowledgeBase/project/domains/<domain-id>/index.md`。后台任务在每次提交后校验、修复并把变化的条目标为过期；重写通过确定性闸门，引用不存在的路径或符号不会写入。领域数量由源码证据决定，不设上限（旧版最多 12 个）。
+- **迁移与状态**：老项目在前端知识库页检查依赖并一键迁移；`knowledge/status` 汇总图谱、原文索引、地图和最近自动任务；`knowledge/map/regenerate` 重新生成地图，成功后才整体取代旧文档。首次建图要跑完整的 `graphify update`，大仓库可能超过十分钟；默认上限 30 分钟，可用 `NEXUS_GRAPH_BUILD_LIMIT`（Go duration，如 `45m`）调整，超时会明确报超时而不是伪装成 graphify 退出错误。
 - **模型配置**：地图生成复用共享的 OpenAI 兼容端点环境变量（`NEXUS_KB_QUERY_REWRITE_*` 与对应 API Key）。未配置时检索与迁移照常，只是地图不生成。
 - **跨项目关系**：任务收尾时确认的跨项目入口保存在参与项目的 `KnowledgeBase/global/relations.json`，由 `global-relations` 接口维护；`directory` 接口已随旧体系移除。
 ## Multica 状态

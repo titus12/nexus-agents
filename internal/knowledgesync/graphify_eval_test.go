@@ -68,7 +68,7 @@ func copyFixtureDirectory(t *testing.T, source, target string) {
 
 func refreshGraphifyFixture(t *testing.T, projectRoot string) {
 	t.Helper()
-	client := &GraphifyCLI{Runner: ExecGraphifyRunner{}, Timeout: graphifyTimeout}
+	client := &GraphifyCLI{Runner: ExecGraphifyRunner{}, Timeout: DefaultGraphBuildLimit}
 	refreshContext, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if _, err := client.Refresh(refreshContext, projectRoot); err != nil {

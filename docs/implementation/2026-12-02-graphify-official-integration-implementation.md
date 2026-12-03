@@ -275,3 +275,39 @@ T-08 最后
 - 没有启动服务做前端手工点击验证，前端只有源码断言测试和类型检查。
 - 没有运行 Python 套件 `python cmd/run_tests.py`。
 - Codex、OpenCode 的官方 hook 只验证了“安装命令被执行、文件被写入”，没有在这两个助手里验证 hook 是否真的触发。
+
+## 10. 后续修复：首次建图超时（2026-12-02）
+
+真实迁移暴露了一个问题：`rtc-integration-unity-client` 点击迁移后报
+
+```text
+graphify update: exit status 1: [graphify] WARNING: PDF text extraction skipped ... 6849 file(s) not classified ...
+```
+
+现象看起来像 graphify 自身失败，实际是**首次建图超时**：
+
+- `MigratorOptions.GraphBuildLimit` 默认只有 180 秒，而这个 Unity 工程实测 `graphify update .` 需要 5 分 36 秒（4105 个源码文件、约 10 万节点）。
+- 超时后进程被结束；在 Windows 上这表现为普通的 `exit status 1`。
+- 报错只保留了输出的**前** 300 个字符，也就是 graphify 的警告和进度，真正原因（超时）和最后一行错误都看不到。
+
+修复：
+
+- 默认上限提高到 30 分钟，并支持 `NEXUS_GRAPH_BUILD_LIMIT`（Go duration，如 `45m`）按仓库规模调整。
+- `buildGraph` 通过 `buildContext.Err()` 识别超时，错误文案改为 `graphify update timed out after <limit> (raise NEXUS_GRAPH_BUILD_LIMIT for large repositories)`。
+- 命令失败时保留输出的**尾部**（`boundedOutputTail`，按 rune 截断），因为失败原因总在最后；`boundedText` 同时改为按 rune 截断，避免中文被切成半个字符。
+- 新增 `TestGraphBuildTimeoutIsReportedAsTimeout`、`TestGraphBuildFailureKeepsOutputTail`、`TestBoundedTextKeepsWholeRunes`、`TestBoundedOutputTailKeepsFailureAtTheEnd`、`TestGraphBuildLimitFromEnv`。
+
+复现结论：同一工程预热后可直接跑通，`graphify-out/graph.json` 约 173 MB；提高上限后迁移不再被 3 分钟截断。运行中的 Nexus 需要重启才能加载新上限。
+
+## 11. 领域数量不再设上限（2026-12-03）
+
+旧实现把领域数写死为 12（`maxPlannedDomains`）：导航计划超过 12 个直接报错，模块化计划超过 12 个静默截断，提示词也只允许 `1–12` / `3–12`。大仓库本来就可能有更多独立能力，这个上限会把它们硬合并或直接干掉。
+
+修复：
+
+- 删除 `maxPlannedDomains`；`parseNavigationPlan` 只拒绝空计划，`parseDomainPlan` 不再截断。
+- 两处规划提示改为“按证据列出每个独立能力，不设固定数量，也不要为凑数拆分或合并领域”。
+- `navigationContractVersion` 升到 `navigation-v4`，避免复用旧上限下生成的计划缓存。
+- 新增 `TestNavigationPlanAcceptsEveryVerifiedCapability`、`TestParseDomainPlanKeepsEveryDomain`、`TestNavigationPlanInstructionsDoNotCapDomainCount`、`TestPlanPromptDoesNotCapDomainCount`。
+
+仍保留的两个限制与领域数无关：每个领域最多 12 条计划路径（`maxPlanPathsPerDomain`），每个领域最多 8 个地图条目（`DefaultEntryCap`）。领域数不设上限后，每个领域仍是一次独立的 OpenWiki 调用，大仓库的生成耗时和模型调用量会随领域数线性增长。

@@ -72,7 +72,7 @@ func NewMigrator(options MigratorOptions) *Migrator {
 		}
 	}
 	if options.GraphBuildLimit <= 0 {
-		options.GraphBuildLimit = 180 * time.Second
+		options.GraphBuildLimit = knowledgesync.GraphBuildLimit()
 	}
 	if options.GeneratorConfigured == nil {
 		options.GeneratorConfigured = defaultGeneratorConfigured
@@ -250,16 +250,27 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 }
 
 func (m *Migrator) buildGraph(ctx context.Context, root string) error {
-	buildContext, cancel := context.WithTimeout(ctx, m.opts.GraphBuildLimit)
+	limit := m.opts.GraphBuildLimit
+	buildContext, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	output, err := m.runner().Run(buildContext, root, "graphify", "update", ".")
-	if err != nil {
-		return fmt.Errorf("graphify update: %w: %s", err, boundedText(string(output), 300))
+	if err == nil {
+		if !fileExists(filepath.Join(root, "graphify-out", "graph.json")) {
+			return fmt.Errorf("graphify update finished without graphify-out/graph.json")
+		}
+		return nil
 	}
-	if !fileExists(filepath.Join(root, "graphify-out", "graph.json")) {
-		return fmt.Errorf("graphify update finished without graphify-out/graph.json")
+	detail := boundedOutputTail(string(output), 300)
+	if errors.Is(buildContext.Err(), context.DeadlineExceeded) {
+		if detail == "" {
+			return fmt.Errorf("graphify update timed out after %s (raise %s for large repositories)", limit, knowledgesync.GraphBuildLimitEnv)
+		}
+		return fmt.Errorf("graphify update timed out after %s (raise %s for large repositories): %s", limit, knowledgesync.GraphBuildLimitEnv, detail)
 	}
-	return nil
+	if detail == "" {
+		return fmt.Errorf("graphify update: %w", err)
+	}
+	return fmt.Errorf("graphify update: %w: %s", err, detail)
 }
 
 func (m *Migrator) readHead(ctx context.Context, root string) string {

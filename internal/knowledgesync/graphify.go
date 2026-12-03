@@ -3,6 +3,7 @@ package knowledgesync
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -16,10 +17,27 @@ import (
 )
 
 const (
-	graphifyTimeout       = 180 * time.Second
-	graphifyStatusTimeout = 30 * time.Second
-	graphifyInstallReason = "graphify 未安装，需要 Python 3.11.5 至 3.14"
+	// GraphBuildLimitEnv overrides how long one `graphify update` may run, as a Go duration
+	// ("30m", "1h"). Large repositories need it for the first full build.
+	GraphBuildLimitEnv = "NEXUS_GRAPH_BUILD_LIMIT"
+	// DefaultGraphBuildLimit is deliberately generous. A Unity-scale repository extracted 4105
+	// source files into ~100k graph nodes in 5m36s, and a three-minute cap killed exactly such
+	// projects part-way through the first build.
+	DefaultGraphBuildLimit = 30 * time.Minute
+	graphifyStatusTimeout  = 30 * time.Second
+	graphifyInstallReason  = "graphify 未安装，需要 Python 3.11.5 至 3.14"
 )
+
+// GraphBuildLimit reports how long a graphify update may run, honouring GraphBuildLimitEnv.
+// An unparsable or non-positive value falls back to DefaultGraphBuildLimit.
+func GraphBuildLimit() time.Duration {
+	if value := strings.TrimSpace(os.Getenv(GraphBuildLimitEnv)); value != "" {
+		if parsed, err := time.ParseDuration(value); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return DefaultGraphBuildLimit
+}
 
 type GraphStatus struct {
 	Installed   bool   `json:"installed"`
@@ -59,7 +77,7 @@ type GraphifyCLI struct {
 }
 
 func NewGraphifyCLI() StructureGraphClient {
-	return &GraphifyCLI{Runner: ExecGraphifyRunner{}, Timeout: graphifyTimeout}
+	return &GraphifyCLI{Runner: ExecGraphifyRunner{}, Timeout: GraphBuildLimit()}
 }
 
 func (c *GraphifyCLI) Status(projectRoot string) GraphStatus {
@@ -118,6 +136,9 @@ func (c *GraphifyCLI) Refresh(ctx context.Context, projectRoot string) (GraphSta
 	refreshContext, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	if _, err := c.runner().Run(refreshContext, absolute, "update", "."); err != nil {
+		if errors.Is(refreshContext.Err(), context.DeadlineExceeded) {
+			return c.Status(absolute), fmt.Errorf("graphify update timed out after %s (raise %s for large repositories)", c.timeout(), GraphBuildLimitEnv)
+		}
 		return c.Status(absolute), err
 	}
 	return c.Status(absolute), nil
@@ -125,7 +146,7 @@ func (c *GraphifyCLI) Refresh(ctx context.Context, projectRoot string) (GraphSta
 
 func (c *GraphifyCLI) timeout() time.Duration {
 	if c.Timeout <= 0 {
-		return graphifyTimeout
+		return DefaultGraphBuildLimit
 	}
 	return c.Timeout
 }
@@ -185,7 +206,7 @@ func (s *Service) RefreshGraph(ctx context.Context, request ProjectRequest) (Gra
 	s.graphRefresh[key] = call
 	s.graphRefreshMu.Unlock()
 
-	refreshContext, cancel := context.WithTimeout(ctx, graphifyTimeout)
+	refreshContext, cancel := context.WithTimeout(ctx, GraphBuildLimit())
 	status, err := s.graphify.Refresh(refreshContext, request.ProjectRoot)
 	cancel()
 	if err != nil {

@@ -20,7 +20,6 @@ import (
 const (
 	defaultPlanTimeout    = 60 * time.Minute
 	defaultDomainTimeout  = 60 * time.Minute
-	maxPlannedDomains     = 12
 	maxPlanPathsPerDomain = 12
 	maxTransientRetries   = 2
 )
@@ -547,9 +546,6 @@ func parseDomainPlan(data []byte, manifest []string) (domainPlan, error) {
 	if len(domains) == 0 {
 		return domainPlan{}, fmt.Errorf("OpenWiki PLAN.json contains no usable Domains")
 	}
-	if len(domains) > maxPlannedDomains {
-		domains = domains[:maxPlannedDomains]
-	}
 	return domainPlan{Domains: domains}, nil
 }
 
@@ -559,7 +555,7 @@ func planPrompt(existing []existingDomain) string {
 		"Read openwiki/INSTRUCTIONS.md and inspect the repository files it lists, then identify the project's stable core capabilities following the Nexus OKF output contract. " +
 		"Write exactly one file, openwiki/PLAN.json, with this shape: " +
 		`{"domains":[{"slug":"english-kebab-case","title":"short title","summary":"one sentence","paths":["manifest paths that mainly support this domain"]}]}. ` +
-		fmt.Sprintf("Use between 3 and %d domains. ", maxPlannedDomains) +
+		"Use one domain per distinct capability the evidence supports; there is no fixed count, so include every verified capability and do not pad with overlapping or invented domains. " +
 		"Every path must be copied verbatim from the scan manifest. Do not write any other file.")
 	writeExistingDomains(&builder, existing)
 	return builder.String()

@@ -159,3 +159,55 @@ func TestGraphifyRefreshProbesVersionOnce(t *testing.T) {
 		t.Fatalf("updates=%d versions=%d, want 1 update and 1 version probe", runner.updates, runner.versions)
 	}
 }
+
+func TestGraphBuildLimitFromEnv(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "default", value: "", want: DefaultGraphBuildLimit},
+		{name: "duration", value: "45m", want: 45 * time.Minute},
+		{name: "zero falls back", value: "0s", want: DefaultGraphBuildLimit},
+		{name: "garbage falls back", value: "soon", want: DefaultGraphBuildLimit},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv(GraphBuildLimitEnv, testCase.value)
+			if got := GraphBuildLimit(); got != testCase.want {
+				t.Fatalf("GraphBuildLimit() = %s, want %s", got, testCase.want)
+			}
+		})
+	}
+	if DefaultGraphBuildLimit < 10*time.Minute {
+		t.Fatalf("DefaultGraphBuildLimit = %s, want at least 10m: a large first build takes minutes", DefaultGraphBuildLimit)
+	}
+}
+
+// cancelAwareRunner fails only once its context ends, which is what a killed graphify looks like.
+type cancelAwareRunner struct{}
+
+func (cancelAwareRunner) Run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+	if len(args) > 0 && args[0] == "update" {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return []byte("graphify 0.9.99"), nil
+}
+
+func TestGraphifyRefreshReportsTimeout(t *testing.T) {
+	client := &GraphifyCLI{
+		Runner:   cancelAwareRunner{},
+		LookPath: func() (string, error) { return "graphify", nil },
+		Timeout:  20 * time.Millisecond,
+	}
+	_, err := client.Refresh(context.Background(), t.TempDir())
+	if err == nil {
+		t.Fatal("Refresh() error = nil, want a timeout")
+	}
+	for _, want := range []string{"timed out", GraphBuildLimitEnv} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to mention %q", err, want)
+		}
+	}
+}

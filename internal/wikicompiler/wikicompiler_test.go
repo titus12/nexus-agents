@@ -757,6 +757,33 @@ func TestParseDomainPlanFiltersUnsafeEntries(t *testing.T) {
 	}
 }
 
+func TestParseDomainPlanKeepsEveryDomain(t *testing.T) {
+	const count = 20
+	planned := make([]string, 0, count)
+	manifest := make([]string, 0, count)
+	for index := 0; index < count; index++ {
+		planned = append(planned, fmt.Sprintf(`{"slug":"capability-%d","paths":["file-%d.go"]}`, index, index))
+		manifest = append(manifest, fmt.Sprintf("file-%d.go", index))
+	}
+	plan, err := parseDomainPlan([]byte(`{"domains":[`+strings.Join(planned, ",")+`]}`), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Domains) != count {
+		t.Fatalf("parseDomainPlan kept %d of %d Domains", len(plan.Domains), count)
+	}
+}
+
+func TestPlanPromptDoesNotCapDomainCount(t *testing.T) {
+	prompt := planPrompt(nil)
+	if strings.Contains(prompt, "between 3 and") {
+		t.Fatalf("plan prompt still caps the number of Domains:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "no fixed count") {
+		t.Fatalf("plan prompt does not say the Domain count is open:\n%s", prompt)
+	}
+}
+
 func TestNormalizeIgnoresFrontmatterlessDirectoryIndex(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "openwiki/domains/auth/domain.md", modularDomainPage("Auth", "认证", "auth"))

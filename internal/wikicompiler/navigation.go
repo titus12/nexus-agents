@@ -15,14 +15,14 @@ import (
 
 // navigationContractVersion is part of the Domain cache key so pages written
 // under an older navigation prompt are regenerated instead of resumed.
-const navigationContractVersion = "navigation-v3"
+const navigationContractVersion = "navigation-v4"
 
 func navigationPlanInstructions(input CompileInput) string {
 	var b strings.Builder
 	b.WriteString("# Step 1: plan the source directory\n\n")
 	b.WriteString("Your only output is openwiki/PLAN.json. Do not write domain.md, indexes, commentary or other files in this step. Use strict JSON: no Markdown fences, comments or extra keys. The schema is:\n")
 	b.WriteString(`{"domains":[{"slug":"lowercase-kebab-case","title":"user-facing capability","summary":"one short sentence","paths":["exact/repository/path"]}]}`)
-	fmt.Fprintf(&b, "\n\nChoose 1–%d distinct capabilities supported by the snapshot. Use an existing feature slug when listed and still appropriate. Each capability needs a nonempty title, a short summary and 1–12 distinct paths copied exactly from the manifest below, including case. Start from code entrypoints; a test or old description alone does not establish current behavior. Add fewer capabilities when evidence is limited. If no capability can be verified, report NO_VERIFIED_SOURCE and stop instead of inventing a plan.\n", maxPlannedDomains)
+	b.WriteString("\n\nChoose one Domain per distinct capability supported by the snapshot; there is no fixed count, so include every capability the evidence supports and do not pad with overlapping or invented Domains. Use an existing feature slug when listed and still appropriate. Each capability needs a nonempty title, a short summary and 1–12 distinct paths copied exactly from the manifest below, including case. Start from code entrypoints; a test or old description alone does not establish current behavior. If no capability can be verified, report NO_VERIFIED_SOURCE and stop instead of inventing a plan.\n")
 	if input.Language != "" {
 		fmt.Fprintf(&b, "Write titles and summaries in %s; slugs and paths keep their original identifiers.\n", input.Language)
 	}
@@ -125,8 +125,8 @@ func parseNavigationPlan(data []byte, manifest []string) (domainPlan, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return plan, fmt.Errorf("PLAN.json must contain exactly one JSON object")
 	}
-	if len(plan.Domains) == 0 || len(plan.Domains) > maxPlannedDomains {
-		return plan, fmt.Errorf("PLAN.json must contain 1–%d capabilities", maxPlannedDomains)
+	if len(plan.Domains) == 0 {
+		return plan, fmt.Errorf("PLAN.json must contain at least one capability")
 	}
 	allowed, slugs := navigationPathSet(manifest), map[string]bool{}
 	var warnings []string

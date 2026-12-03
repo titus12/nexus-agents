@@ -161,6 +161,35 @@ func TestNavigationPlanDropsDomainWithoutManifestPaths(t *testing.T) {
 	}
 }
 
+// The map used to stop at 12 Domains. A large project can legitimately have
+// more distinct capabilities, so every verified capability must survive parsing.
+func TestNavigationPlanAcceptsEveryVerifiedCapability(t *testing.T) {
+	const count = 30
+	planned := make([]string, 0, count)
+	manifest := make([]string, 0, count)
+	for index := 0; index < count; index++ {
+		planned = append(planned, fmt.Sprintf(`{"slug":"capability-%d","title":"Capability %d","summary":"Find source","paths":["file-%d.go"]}`, index, index, index))
+		manifest = append(manifest, fmt.Sprintf("file-%d.go", index))
+	}
+	plan, err := parseNavigationPlan([]byte(`{"domains":[`+strings.Join(planned, ",")+`]}`), manifest)
+	if err != nil {
+		t.Fatalf("parseNavigationPlan() error = %v, want an open-ended plan", err)
+	}
+	if len(plan.Domains) != count {
+		t.Fatalf("plan kept %d of %d Domains", len(plan.Domains), count)
+	}
+}
+
+func TestNavigationPlanInstructionsDoNotCapDomainCount(t *testing.T) {
+	prompt := navigationPlanInstructions(CompileInput{ScanManifest: []string{"events.go"}})
+	if strings.Contains(prompt, "Choose 1–") || strings.Contains(prompt, "between 3 and") {
+		t.Fatalf("prompt still caps the number of Domains:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "no fixed count") {
+		t.Fatalf("prompt does not say the Domain count is open:\n%s", prompt)
+	}
+}
+
 func TestNavigationPlanKeepsExistingDomainSlug(t *testing.T) {
 	project := initRepository(t)
 	writeFile(t, project, "events.go", "package events\nfunc Report() {}\n")
