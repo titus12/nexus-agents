@@ -8,6 +8,17 @@
 - 遵守既有 `TargetFramework(s)`、CPM（中央包管理）与分析器策略；**不得**为迎合本 skill 而修改 `global.json`、目标框架、包版本或放宽 `<NoWarn>` / `<TreatWarningsAsErrors>`。
 - 若涉及高风险 API（`lock`/`Monitor`/`SemaphoreSlim`/显式 `Thread`/阻塞等待/进程控制/`unsafe`/安全边界变化），先按 `dotnet-02-runtime-safety.md` 停下来请求用户明确批准。
 
+## 1.5 新功能 API 与数据结构设计选型（§2.1 核对表）
+
+- **外部 API 设计**：
+  - 坚持 **Extend-only** 演进：新增能力靠新重载或新选项属性，绝不改已有公开签名或追加可选参数；
+  - 参数接收最窄抽象（`IReadOnlyList<T>`、`ReadOnlySpan<T>`、`IEnumerable<T>`），返回值暴露只读集合或明确领域类型，绝不直接泄漏内部可变 `List<T>`/`Dictionary<K,V>`；
+  - 明确同步、`Task<T>`、`IAsyncEnumerable<T>` 流式与领域专用 Result 契约，避免多个同类型裸 `string`/`int` 参数并排导致调用方传反。
+- **数据结构与状态建模**：
+  - **用类型系统让非法状态不可表示**：用显式状态枚举或封闭 `sealed record` 变体替代零散 `bool` 标志位；
+  - **值类型与引用类型选型**：不可变 DTO/事件/快照优先 `sealed record`；≤16 字节且无复杂不变式的小值用 `readonly record struct`；含强构造不变式（需防 `default(T)` 绕过）或较大对象用 `sealed record class`；
+  - 分离**不可变配置/快照**与**可变运行态**；静态只读查表（.NET 8+）用 `FrozenDictionary`/`FrozenSet`，生产消费解耦优先 `Channel<T>`，缓存/队列必设容量上限。
+
 ## 2. 编码期高频暗坑防线（逐项自查）
 
 ### 类型安全、NRT 与公共 API 兼容
