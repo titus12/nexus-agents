@@ -79,7 +79,8 @@ type projectTemplateSyncPlan struct {
 }
 
 type projectTemplateSyncApplyInput struct {
-	PlanID string `json:"planId"`
+	PlanID string   `json:"planId"`
+	Paths  []string `json:"paths,omitempty"`
 }
 
 type projectTemplateReverseSyncPlan struct {
@@ -796,7 +797,7 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "template sync plan is missing, expired, or belongs to another project", http.StatusBadRequest)
 			return
 		}
-		result, ok, err := s.store.ApplyProjectTemplateSync(stored.Plan)
+		result, ok, err := s.store.ApplyProjectTemplateSyncSelected(stored.Plan, input.Paths)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -980,15 +981,32 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(parts) == 2 {
-		if !allowMethods(w, r, http.MethodGet) {
-			return
+		switch r.Method {
+		case http.MethodGet:
+			copies, ok := s.store.ProjectConfigSet(projectID, r.URL.Query().Get("kind"))
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, copies)
+		case http.MethodPost:
+			var input catalog.ProjectCopyCreateInput
+			if !decodeLimitedRequest(w, r, &input, 1024*1024) {
+				return
+			}
+			result, ok, err := s.store.CreateProjectCopy(projectID, input)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusCreated, result)
+		default:
+			methodNotAllowed(w, http.MethodGet, http.MethodPost)
 		}
-		copies, ok := s.store.ProjectConfigSet(projectID, r.URL.Query().Get("kind"))
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		writeJSON(w, http.StatusOK, copies)
 		return
 	}
 
@@ -1010,6 +1028,62 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusCreated, copy)
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "batch-delete" {
+		if !allowMethods(w, r, http.MethodPost) {
+			return
+		}
+		var input catalog.ProjectCopyBatchDeleteInput
+		if !decodeLimitedRequest(w, r, &input, 256*1024) {
+			return
+		}
+		result, ok, err := s.store.BatchDeleteProjectCopies(projectID, input.CopyIDs)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+
+	if len(parts) == 3 {
+		copyID := parts[2]
+		switch r.Method {
+		case http.MethodPut:
+			var input catalog.ProjectCopyUpdateInput
+			if !decodeLimitedRequest(w, r, &input, 2*1024*1024) {
+				return
+			}
+			result, ok, err := s.store.UpdateProjectCopy(projectID, copyID, input)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		case http.MethodDelete:
+			result, ok, err := s.store.DeleteProjectCopy(projectID, copyID)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		default:
+			methodNotAllowed(w, http.MethodPut, http.MethodDelete)
+		}
 		return
 	}
 
@@ -1038,6 +1112,43 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeJSON(w, http.StatusOK, copy)
+		case "adopt":
+			result, ok, err := s.store.AdoptProjectCopy(projectID, copyID)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		case "align-projections":
+			result, ok, err := s.store.AlignProjectCopyProjections(projectID, copyID)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		case "promote":
+			var input catalog.ProjectCopyPromoteInput
+			if !decodeOptionalLimitedRequest(w, r, &input, 256*1024) {
+				return
+			}
+			result, ok, err := s.store.PromoteProjectCopyToTemplate(projectID, copyID, input)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusCreated, result)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1485,6 +1596,27 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w, http.MethodPut, http.MethodDelete)
 		}
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "push" {
+		if !allowMethods(w, r, http.MethodPost) {
+			return
+		}
+		var input catalog.TemplateFleetPushInput
+		if !decodeLimitedRequest(w, r, &input, 256*1024) {
+			return
+		}
+		result, ok, err := s.store.PushTemplateToProjects(kind, parts[1], input.ProjectIDs)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 		return
 	}
 

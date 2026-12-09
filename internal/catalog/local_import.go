@@ -23,6 +23,7 @@ type UserProjectRecord struct {
 	TemplateSyncSchemaVersion int               `json:"templateSyncSchemaVersion,omitempty"`
 	TemplateRevision          string            `json:"templateRevision,omitempty"`
 	TemplateSyncedAt          string            `json:"templateSyncedAt,omitempty"`
+	ProjectOwnedPaths         []string          `json:"projectOwnedPaths,omitempty"`
 }
 
 type UserProjectIndex struct {
@@ -165,6 +166,9 @@ func upsertUserProjectRecord(record UserProjectRecord) error {
 			if record.TemplateSyncedAt == "" {
 				record.TemplateSyncedAt = index.Projects[i].TemplateSyncedAt
 			}
+			if record.ProjectOwnedPaths == nil {
+				record.ProjectOwnedPaths = append([]string(nil), index.Projects[i].ProjectOwnedPaths...)
+			}
 			index.Projects[i] = record
 			replaced = true
 			break
@@ -260,6 +264,156 @@ func cloneTemplateSyncFileHashes(files map[string]string) map[string]string {
 		cloned[path] = hash
 	}
 	return cloned
+}
+
+func projectOwnedPaths(projectPath string) map[string]bool {
+	index, ok := readUserProjectIndex()
+	if !ok {
+		return map[string]bool{}
+	}
+	for _, record := range index.Projects {
+		if sameProjectPath(record.Path, projectPath) {
+			owned := make(map[string]bool, len(record.ProjectOwnedPaths))
+			for _, p := range record.ProjectOwnedPaths {
+				normalized := normalizeProjectRelativePath(p)
+				if normalized != "" {
+					owned[normalized] = true
+				}
+			}
+			return owned
+		}
+	}
+	return map[string]bool{}
+}
+
+func addProjectOwnedPaths(project Project, paths []string) error {
+	projectPath := projectLocalRoot(project)
+	if projectPath == "" || len(paths) == 0 {
+		return nil
+	}
+	index, _ := readUserProjectIndex()
+	for i := range index.Projects {
+		if sameProjectPath(index.Projects[i].Path, projectPath) {
+			existing := make(map[string]bool, len(index.Projects[i].ProjectOwnedPaths)+len(paths))
+			next := make([]string, 0, len(index.Projects[i].ProjectOwnedPaths)+len(paths))
+			for _, p := range index.Projects[i].ProjectOwnedPaths {
+				normalized := normalizeProjectRelativePath(p)
+				if normalized != "" && !existing[normalized] {
+					existing[normalized] = true
+					next = append(next, normalized)
+				}
+			}
+			for _, p := range paths {
+				normalized := normalizeProjectRelativePath(p)
+				if normalized != "" && !existing[normalized] {
+					existing[normalized] = true
+					next = append(next, normalized)
+				}
+			}
+			index.Projects[i].ProjectOwnedPaths = next
+			return writeUserProjectIndex(index)
+		}
+	}
+	return nil
+}
+
+func removeProjectOwnedPaths(project Project, paths []string) error {
+	projectPath := projectLocalRoot(project)
+	if projectPath == "" || len(paths) == 0 {
+		return nil
+	}
+	toRemove := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if normalized := normalizeProjectRelativePath(p); normalized != "" {
+			toRemove[normalized] = true
+		}
+	}
+	index, ok := readUserProjectIndex()
+	if !ok {
+		return nil
+	}
+	for i := range index.Projects {
+		if sameProjectPath(index.Projects[i].Path, projectPath) {
+			if len(index.Projects[i].ProjectOwnedPaths) == 0 {
+				return nil
+			}
+			next := make([]string, 0, len(index.Projects[i].ProjectOwnedPaths))
+			for _, p := range index.Projects[i].ProjectOwnedPaths {
+				normalized := normalizeProjectRelativePath(p)
+				if normalized != "" && !toRemove[normalized] {
+					next = append(next, normalized)
+				}
+			}
+			index.Projects[i].ProjectOwnedPaths = next
+			return writeUserProjectIndex(index)
+		}
+	}
+	return nil
+}
+
+func upsertProjectTemplateSyncHashes(project Project, updates map[string]string) error {
+	projectPath := projectLocalRoot(project)
+	if projectPath == "" || len(updates) == 0 {
+		return nil
+	}
+	index, ok := readUserProjectIndex()
+	if !ok {
+		return nil
+	}
+	for i := range index.Projects {
+		if sameProjectPath(index.Projects[i].Path, projectPath) {
+			if index.Projects[i].TemplateSyncFiles == nil {
+				index.Projects[i].TemplateSyncFiles = map[string]string{}
+			}
+			for rel, hash := range updates {
+				normalized := normalizeProjectRelativePath(rel)
+				if normalized != "" && hash != "" {
+					index.Projects[i].TemplateSyncFiles[normalized] = hash
+				}
+			}
+			return writeUserProjectIndex(index)
+		}
+	}
+	return nil
+}
+
+func removeProjectTemplateSyncPaths(project Project, paths []string) error {
+	projectPath := projectLocalRoot(project)
+	if projectPath == "" || len(paths) == 0 {
+		return nil
+	}
+	index, ok := readUserProjectIndex()
+	if !ok {
+		return nil
+	}
+	for i := range index.Projects {
+		if sameProjectPath(index.Projects[i].Path, projectPath) {
+			if len(index.Projects[i].TemplateSyncFiles) == 0 {
+				return nil
+			}
+			changed := false
+			for _, p := range paths {
+				normalized := normalizeProjectRelativePath(p)
+				if _, exists := index.Projects[i].TemplateSyncFiles[normalized]; exists {
+					delete(index.Projects[i].TemplateSyncFiles, normalized)
+					changed = true
+				}
+			}
+			if changed {
+				return writeUserProjectIndex(index)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func normalizeProjectRelativePath(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return ""
+	}
+	return strings.TrimPrefix(filepath.ToSlash(filepath.Clean(trimmed)), "./")
 }
 
 func removeUserProjectRecord(projectPath string) error {

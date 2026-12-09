@@ -1,6 +1,7 @@
 export type TemplateKind = "agents" | "rules" | "skills";
 export type ProjectCopyKind = "agent" | "rule" | "skill";
 export type SyncStatus = "synced" | "project_modified" | "template_updated" | "diverged" | "detached";
+export type CopyOwnership = "nexus_managed" | "project_owned" | "retired_template" | "untracked";
 
 export type TemplateItem = {
   id: string;
@@ -35,6 +36,8 @@ export type TemplateInput = {
   entry?: string;
   files?: string[];
   status?: string;
+  content?: string;
+  codexProjection?: string;
 };
 
 export type TemplateLibrary = {
@@ -359,6 +362,20 @@ export type Origin = {
   baseHash: string;
 };
 
+export type ProjectCopyProjection = {
+  client: "claude" | "codex" | "opencode" | "root" | string;
+  path: string;
+  hash?: string;
+  status: "synced" | "drifted" | "legacy" | string;
+  content?: string;
+};
+
+export type ProjectCopyIssue = {
+  severity: "error" | "warning" | string;
+  code: string;
+  message: string;
+};
+
 export type ProjectCopy = {
   id: string;
   kind: ProjectCopyKind;
@@ -367,10 +384,80 @@ export type ProjectCopy = {
   localVersion: number;
   syncMode: "manual";
   status: SyncStatus;
+  ownership?: CopyOwnership;
+  summary?: string;
   path: string;
   diff: string;
+  unifiedDiff?: string;
   content?: string;
+  templateContent?: string;
+  retiredReason?: string;
   sourcePaths?: string[];
+  projections?: ProjectCopyProjection[];
+  issues?: ProjectCopyIssue[];
+};
+
+export type ProjectCopyCreateInput = {
+  kind: ProjectCopyKind;
+  name: string;
+  slug?: string;
+  summary?: string;
+  content: string;
+  codexContent?: string;
+  targets?: string[];
+};
+
+export type ProjectCopyUpdateInput = {
+  content: string;
+  codexContent?: string;
+  syncProjections?: boolean;
+};
+
+export type ProjectCopyPromoteInput = {
+  name?: string;
+  slug?: string;
+  summary?: string;
+  overwrite?: boolean;
+};
+
+export type ProjectCopyMutationResult = {
+  project: Project;
+  copy: ProjectCopy;
+  copies: ProjectCopy[];
+};
+
+export type ProjectCopyDeleteResult = {
+  project: Project;
+  copies: ProjectCopy[];
+  deletedPaths: string[];
+};
+
+export type ProjectCopyBatchDeleteResult = {
+  project: Project;
+  copies: ProjectCopy[];
+  deletedCount: number;
+  deletedPaths: string[];
+};
+
+export type ProjectCopyPromoteResult = {
+  project: Project;
+  copy: ProjectCopy;
+  copies: ProjectCopy[];
+  template: TemplateItem;
+};
+
+export type TemplateFleetPushItem = {
+  projectId: string;
+  projectName: string;
+  action: "install" | "update" | "skip" | string;
+  status: string;
+  error?: string;
+};
+
+export type TemplateFleetPushResult = {
+  template: TemplateItem;
+  results: TemplateFleetPushItem[];
+  projects: Project[];
 };
 
 export type ProjectConfigSet = Record<string, ProjectCopy[]>;
@@ -402,6 +489,7 @@ export type ProjectTemplateSyncFile = {
   reason: string;
   templateHash?: string;
   targetHash?: string;
+  unifiedDiff?: string;
 };
 
 export type ProjectTemplateSyncPreview = {

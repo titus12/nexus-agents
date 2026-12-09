@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+type projectScanContext struct {
+	projectToken string
+	projectRoot  string
+	manifest     map[string]string
+	owned        map[string]bool
+	history      previousTemplateHistory
+}
+
 func ScanProjectConfigSet(projectRoot string, library TemplateLibrary) ([]ProjectCopy, error) {
 	return scanProjectConfigSetForProject("project", projectRoot, library)
 }
@@ -27,13 +35,20 @@ func scanProjectConfigSetForProject(projectToken string, projectRoot string, lib
 		return nil, fmt.Errorf("project root %s is not a directory", projectRoot)
 	}
 
+	ctx := projectScanContext{
+		projectToken: projectToken,
+		projectRoot:  projectRoot,
+		manifest:     projectTemplateSyncFiles(projectRoot),
+		owned:        projectOwnedPaths(projectRoot),
+		history:      cachedPreviousTemplateHistory(),
+	}
+
 	var copies []ProjectCopy
-	copies = append(copies, scanAgentCopies(projectToken, projectRoot, library.Agents)...)
-	copies = append(copies, scanProjectRootRuleCopies(projectToken, projectRoot, library.Rules)...)
-	copies = append(copies, scanMarkdownCopies(projectToken, projectRoot, "rule", ".claude/rules", library.Rules)...)
-	copies = append(copies, scanClaudeSkillCopies(projectToken, projectRoot, publicSkillTemplates(library.Skills))...)
-	copies = append(copies, scanCodexSkillCopies(projectToken, projectRoot, publicSkillTemplates(library.Skills))...)
-	copies = append(copies, scanWorkflowCopies(projectToken, projectRoot, library.Workflows)...)
+	copies = append(copies, scanAgentCopies(ctx, library.Agents)...)
+	copies = append(copies, scanProjectRootRuleCopies(ctx, library.Rules)...)
+	copies = append(copies, scanMarkdownCopies(ctx, "rule", ".claude/rules", library.Rules)...)
+	copies = append(copies, scanSkillCopies(ctx, publicSkillTemplates(library.Skills))...)
+	copies = append(copies, scanWorkflowCopies(ctx, library.Workflows)...)
 
 	sort.SliceStable(copies, func(left, right int) bool {
 		if copies[left].Kind != copies[right].Kind {
@@ -44,23 +59,27 @@ func scanProjectConfigSetForProject(projectToken string, projectRoot string, lib
 	return copies, nil
 }
 
-func scanProjectRootRuleCopies(projectToken string, projectRoot string, templates []TemplateItem) []ProjectCopy {
-	projectPath := filepath.Join(projectRoot, "AGENTS.md")
+func scanProjectRootRuleCopies(ctx projectScanContext, templates []TemplateItem) []ProjectCopy {
+	projectPath := filepath.Join(ctx.projectRoot, "AGENTS.md")
 	if stat, err := os.Stat(projectPath); err != nil || stat.IsDir() {
 		return nil
 	}
 
 	copies := []ProjectCopy{}
+	relPath := displayProjectPath(ctx.projectRoot, projectPath)
+	projections := buildSingleFileProjections(relPath, projectPath)
 	for _, template := range templates {
 		if !isProjectRootTemplate(template) {
 			continue
 		}
 		copies = append(copies, projectCopyFromScan(
-			projectToken,
+			ctx,
 			"rule",
 			template.ID,
-			displayProjectPath(projectRoot, projectPath),
+			relPath,
 			[]string{projectPath},
+			[]string{projectPath},
+			projections,
 			template,
 			true,
 		))
@@ -68,38 +87,122 @@ func scanProjectRootRuleCopies(projectToken string, projectRoot string, template
 	return copies
 }
 
-func scanCodexSkillCopies(projectToken string, projectRoot string, templates []TemplateItem) []ProjectCopy {
-	skillFiles := codexSkillFilesByID(filepath.Join(projectRoot, ".agents", "skills"))
-	templateByID := templateItemsByID(templates)
-	candidates := make(map[string]projectCopyCandidate, len(skillFiles))
-	for _, id := range sortedKeys(skillFiles) {
+func scanSkillCopies(ctx projectScanContext, templates []TemplateItem) []ProjectCopy {
+	claudeFiles := codexSkillFilesByID(filepath.Join(ctx.projectRoot, ".claude", "skills"))
+	for id, path := range markdownFilesByID(filepath.Join(ctx.projectRoot, ".claude", "skills")) {
+		if claudeFiles[id] == "" {
+			claudeFiles[id] = path
+		}
+	}
+	codexFiles := codexSkillFilesByID(filepath.Join(ctx.projectRoot, ".agents", "skills"))
+	opencodeFiles := codexSkillFilesByID(filepath.Join(ctx.projectRoot, ".opencode", "skills"))
+
+	ids := map[string]bool{}
+	for id := range claudeFiles {
+		ids[id] = true
+	}
+	for id := range codexFiles {
 		if strings.HasPrefix(id, "wf-") {
 			continue
 		}
-		projectPath := skillFiles[id]
+		ids[id] = true
+	}
+	for id := range opencodeFiles {
+		if strings.HasPrefix(id, "wf-") {
+			continue
+		}
+		ids[id] = true
+	}
+
+	templateByID := templateItemsByID(templates)
+	candidates := make(map[string]projectCopyCandidate, len(ids))
+	for _, id := range sortedKeys(ids) {
 		template, ok := templateByID[id]
-		copy := projectCopyFromScan(projectToken, "skill", id, displayProjectPath(projectRoot, projectPath), codexSkillProjectFiles(projectPath), template, ok)
+		claudePath := claudeFiles[id]
+		codexPath := codexFiles[id]
+		opencodePath := opencodeFiles[id]
+
+		preferCodex := ok && templatePrefersAgentsSkillsPath(template) && codexPath != ""
+		primaryPath := ""
+		switch {
+		case preferCodex:
+			primaryPath = codexPath
+		case claudePath != "":
+			primaryPath = claudePath
+		case codexPath != "":
+			primaryPath = codexPath
+		case opencodePath != "":
+			primaryPath = opencodePath
+		}
+		if primaryPath == "" {
+			continue
+		}
+
+		type clientSkill struct {
+			client string
+			path   string
+		}
+		ordered := []clientSkill{}
+		if claudePath != "" {
+			ordered = append(ordered, clientSkill{client: "claude", path: claudePath})
+		}
+		if codexPath != "" {
+			ordered = append(ordered, clientSkill{client: "codex", path: codexPath})
+		}
+		if opencodePath != "" {
+			ordered = append(ordered, clientSkill{client: "opencode", path: opencodePath})
+		}
+
+		primaryBytes, _ := os.ReadFile(primaryPath)
+		primaryNormHash := normalizedTemplateSyncContentHash(primaryBytes)
+
+		projections := make([]ProjectCopyProjection, 0, len(ordered))
+		allFiles := []string{}
+		seenFiles := map[string]bool{}
+		for _, entry := range ordered {
+			data, _ := os.ReadFile(entry.path)
+			normHash := normalizedTemplateSyncContentHash(data)
+			status := "synced"
+			if normHash != primaryNormHash {
+				status = "drifted"
+			}
+			projections = append(projections, ProjectCopyProjection{
+				Client: entry.client,
+				Path:   displayProjectPath(ctx.projectRoot, entry.path),
+				Hash:   normHash,
+				Status: status,
+			})
+			for _, f := range skillProjectionFiles(entry.path) {
+				if !seenFiles[f] {
+					seenFiles[f] = true
+					allFiles = append(allFiles, f)
+				}
+			}
+		}
+
+		hashFiles := skillProjectionFiles(primaryPath)
+		displayPath := displayProjectPath(ctx.projectRoot, primaryPath)
+		copy := projectCopyFromScan(ctx, "skill", id, displayPath, hashFiles, allFiles, projections, template, ok)
 		addProjectCopyCandidate(candidates, id, template, ok, copy)
 	}
 	return projectCopiesFromCandidates(candidates)
 }
 
-func scanClaudeSkillCopies(projectToken string, projectRoot string, templates []TemplateItem) []ProjectCopy {
-	skillFiles := codexSkillFilesByID(filepath.Join(projectRoot, ".claude", "skills"))
-	for id, path := range markdownFilesByID(filepath.Join(projectRoot, ".claude", "skills")) {
-		if skillFiles[id] == "" {
-			skillFiles[id] = path
+func skillProjectionFiles(skillPath string) []string {
+	if strings.EqualFold(filepath.Base(skillPath), "SKILL.md") {
+		return codexSkillProjectFiles(skillPath)
+	}
+	return []string{skillPath}
+}
+
+func templatePrefersAgentsSkillsPath(template TemplateItem) bool {
+	for _, path := range templateFileCandidates(template) {
+		slashed := strings.ToLower(filepath.ToSlash(path))
+		if strings.Contains(slashed, "/.agents/skills/") || strings.HasPrefix(slashed, ".agents/skills/") {
+			return true
 		}
 	}
-	templateByID := templateItemsByID(templates)
-	candidates := make(map[string]projectCopyCandidate, len(skillFiles))
-	for _, id := range sortedKeys(skillFiles) {
-		projectPath := skillFiles[id]
-		template, ok := templateByID[id]
-		copy := projectCopyFromScan(projectToken, "skill", id, displayProjectPath(projectRoot, projectPath), codexSkillProjectFiles(projectPath), template, ok)
-		addProjectCopyCandidate(candidates, id, template, ok, copy)
-	}
-	return projectCopiesFromCandidates(candidates)
+	return false
 }
 
 func codexSkillFilesByID(root string) map[string]string {
@@ -133,14 +236,18 @@ func codexSkillProjectFiles(skillPath string) []string {
 	return files
 }
 
-func scanAgentCopies(projectToken string, projectRoot string, templates []TemplateItem) []ProjectCopy {
-	claudeFiles := markdownFilesByID(filepath.Join(projectRoot, ".claude", "agents"))
-	codexFiles := filesByID(filepath.Join(projectRoot, ".codex", "agents"), ".toml")
-	ids := make(map[string]bool, len(claudeFiles)+len(codexFiles))
+func scanAgentCopies(ctx projectScanContext, templates []TemplateItem) []ProjectCopy {
+	claudeFiles := markdownFilesByID(filepath.Join(ctx.projectRoot, ".claude", "agents"))
+	codexFiles := filesByID(filepath.Join(ctx.projectRoot, ".codex", "agents"), ".toml")
+	opencodeFiles := markdownFilesByID(filepath.Join(ctx.projectRoot, ".opencode", "agents"))
+	ids := make(map[string]bool, len(claudeFiles)+len(codexFiles)+len(opencodeFiles))
 	for id := range claudeFiles {
 		ids[id] = true
 	}
 	for id := range codexFiles {
+		ids[id] = true
+	}
+	for id := range opencodeFiles {
 		ids[id] = true
 	}
 
@@ -148,35 +255,69 @@ func scanAgentCopies(projectToken string, projectRoot string, templates []Templa
 	candidates := make(map[string]projectCopyCandidate, len(ids))
 	for _, id := range sortedKeys(ids) {
 		paths := []string{}
+		hashFiles := []string{}
+		projections := []ProjectCopyProjection{}
 		if path := claudeFiles[id]; path != "" {
 			paths = append(paths, path)
+			hashFiles = append(hashFiles, path)
+			data, _ := os.ReadFile(path)
+			projections = append(projections, ProjectCopyProjection{
+				Client: "claude",
+				Path:   displayProjectPath(ctx.projectRoot, path),
+				Hash:   normalizedTemplateSyncContentHash(data),
+				Status: "synced",
+			})
 		}
 		if path := codexFiles[id]; path != "" {
 			paths = append(paths, path)
+			hashFiles = append(hashFiles, path)
+			data, _ := os.ReadFile(path)
+			projections = append(projections, ProjectCopyProjection{
+				Client:  "codex",
+				Path:    displayProjectPath(ctx.projectRoot, path),
+				Hash:    normalizedTemplateSyncContentHash(data),
+				Status:  "synced",
+				Content: string(data),
+			})
+		}
+		if path := opencodeFiles[id]; path != "" {
+			paths = append(paths, path)
+			if len(hashFiles) == 0 {
+				hashFiles = append(hashFiles, path)
+			}
+			data, _ := os.ReadFile(path)
+			projections = append(projections, ProjectCopyProjection{
+				Client: "opencode",
+				Path:   displayProjectPath(ctx.projectRoot, path),
+				Hash:   normalizedTemplateSyncContentHash(data),
+				Status: "synced",
+			})
 		}
 		template, ok := templateByID[id]
-		copy := projectCopyFromScan(projectToken, "agent", id, displayProjectPath(projectRoot, paths[0]), paths, template, ok)
+		copy := projectCopyFromScan(ctx, "agent", id, displayProjectPath(ctx.projectRoot, paths[0]), hashFiles, paths, projections, template, ok)
 		addProjectCopyCandidate(candidates, id, template, ok, copy)
 	}
 	return projectCopiesFromCandidates(candidates)
 }
 
-func scanMarkdownCopies(projectToken string, projectRoot string, kind string, relativeDir string, templates []TemplateItem) []ProjectCopy {
-	files := markdownFilesByID(filepath.Join(projectRoot, filepath.FromSlash(relativeDir)))
+func scanMarkdownCopies(ctx projectScanContext, kind string, relativeDir string, templates []TemplateItem) []ProjectCopy {
+	files := markdownFilesByID(filepath.Join(ctx.projectRoot, filepath.FromSlash(relativeDir)))
 	templateByID := templateItemsByID(templates)
 	candidates := make(map[string]projectCopyCandidate, len(files))
 	for _, id := range sortedKeys(files) {
 		projectPath := files[id]
+		relPath := displayProjectPath(ctx.projectRoot, projectPath)
+		projections := buildSingleFileProjections(relPath, projectPath)
 		template, ok := templateByID[id]
-		copy := projectCopyFromScan(projectToken, kind, id, displayProjectPath(projectRoot, projectPath), []string{projectPath}, template, ok)
+		copy := projectCopyFromScan(ctx, kind, id, relPath, []string{projectPath}, []string{projectPath}, projections, template, ok)
 		addProjectCopyCandidate(candidates, id, template, ok, copy)
 	}
 	return projectCopiesFromCandidates(candidates)
 }
 
-func scanWorkflowCopies(projectToken string, projectRoot string, workflows []TemplateItem) []ProjectCopy {
-	workflowFiles := markdownFilesByID(filepath.Join(projectRoot, ".claude", "workflows"))
-	graphFiles := workflowGraphFilesByID(filepath.Join(projectRoot, ".claude", "workflows"))
+func scanWorkflowCopies(ctx projectScanContext, workflows []TemplateItem) []ProjectCopy {
+	workflowFiles := markdownFilesByID(filepath.Join(ctx.projectRoot, ".claude", "workflows"))
+	graphFiles := workflowGraphFilesByID(filepath.Join(ctx.projectRoot, ".claude", "workflows"))
 	ids := make(map[string]bool, len(workflowFiles)+len(graphFiles))
 	for id := range workflowFiles {
 		ids[id] = true
@@ -191,19 +332,29 @@ func scanWorkflowCopies(projectToken string, projectRoot string, workflows []Tem
 		displayPath := ""
 		if path := workflowFiles[id]; path != "" {
 			paths = append(paths, path)
-			displayPath = displayProjectPath(projectRoot, path)
+			displayPath = displayProjectPath(ctx.projectRoot, path)
 		}
 		if path := graphFiles[id]; path != "" {
 			paths = append(paths, path)
 		}
 		if displayPath == "" {
-			displayPath = displayProjectPath(projectRoot, graphFiles[id])
+			displayPath = displayProjectPath(ctx.projectRoot, graphFiles[id])
 		}
 		template, ok := templateByID[id]
-		copy := projectCopyFromScan(projectToken, "workflow", id, displayPath, paths, template, ok)
+		copy := projectCopyFromScan(ctx, "workflow", id, displayPath, paths, paths, nil, template, ok)
 		addProjectCopyCandidate(candidates, id, template, ok, copy)
 	}
 	return projectCopiesFromCandidates(candidates)
+}
+
+func buildSingleFileProjections(relPath string, absPath string) []ProjectCopyProjection {
+	data, _ := os.ReadFile(absPath)
+	return []ProjectCopyProjection{{
+		Client: clientForProjectRelativePath(relPath),
+		Path:   relPath,
+		Hash:   normalizedTemplateSyncContentHash(data),
+		Status: "synced",
+	}}
 }
 
 type projectCopyCandidate struct {
@@ -259,9 +410,23 @@ func templateItemHasFileStem(item TemplateItem, id string) bool {
 	return false
 }
 
-func projectCopyFromScan(projectToken string, kind string, id string, displayPath string, projectFiles []string, template TemplateItem, hasTemplate bool) ProjectCopy {
+func projectCopyFromScan(
+	ctx projectScanContext,
+	kind string,
+	id string,
+	displayPath string,
+	hashFiles []string,
+	allFiles []string,
+	projections []ProjectCopyProjection,
+	template TemplateItem,
+	hasTemplate bool,
+) ProjectCopy {
+	content := readProjectCopyContent(hashFiles)
+	if content == "" {
+		content = readProjectCopyContent(allFiles)
+	}
 	copy := ProjectCopy{
-		ID:           fmt.Sprintf("proj_%s_%s_%s", kind, projectToken, strings.ReplaceAll(slugify(id), "-", "_")),
+		ID:           fmt.Sprintf("proj_%s_%s_%s", kind, ctx.projectToken, strings.ReplaceAll(slugify(id), "-", "_")),
 		Kind:         kind,
 		Name:         id,
 		LocalVersion: 1,
@@ -269,32 +434,135 @@ func projectCopyFromScan(projectToken string, kind string, id string, displayPat
 		Status:       "detached",
 		Path:         displayPath,
 		Diff:         "Project file has no matching Template Library item.",
-		Content:      readProjectCopyContent(projectFiles),
-		SourcePaths:  displayProjectPaths(projectFiles),
+		Content:      content,
+		Summary:      extractCopySummary(kind, content),
+		SourcePaths:  displayProjectPaths(allFiles),
+		Projections:  projections,
 	}
-	if template.Name != "" {
-		copy.Name = template.Name
-	}
-	if !hasTemplate {
+
+	explicitlyOwned := isCopyExplicitlyOwned(ctx.owned, displayPath, projections)
+
+	if !hasTemplate || explicitlyOwned {
+		copy.Ownership, copy.RetiredReason = classifyDetachedOwnership(explicitlyOwned, displayPath, projections)
+		if copy.Ownership == OwnershipRetiredTemplate {
+			copy.Diff = copy.RetiredReason
+		} else if copy.Ownership == OwnershipUntracked {
+			copy.Diff = "External or unmanaged client configuration; adopt it as project-owned or remove it."
+		}
+		copy.Issues = lintProjectCopy(ctx.projectRoot, copy)
 		return copy
 	}
 
+	if template.Name != "" {
+		copy.Name = template.Name
+	}
+	if copy.Summary == "" && template.Summary != "" {
+		copy.Summary = template.Summary
+	}
+
 	templateHash := templateContentHash(template)
-	projectHash := filesContentHash(projectFiles)
+	projectHash := filesContentHash(hashFiles)
+	copy.Ownership = OwnershipNexusManaged
 	copy.Origin = &Origin{
 		TemplateID:  template.ID,
 		BaseVersion: template.Version,
 		BaseHash:    templateHash,
 	}
+
+	templatePrimary := ""
+	if tplBytes, err := templatePrimaryContent(template); err == nil {
+		templatePrimary = string(tplBytes)
+		copy.TemplateContent = templatePrimary
+	}
+
 	if templateHash != "" && projectHash == templateHash {
 		copy.Status = "synced"
 		copy.Diff = "Project file matches Template Library content hash."
+		copy.Issues = lintProjectCopy(ctx.projectRoot, copy)
 		return copy
 	}
 
-	copy.Status = "project_modified"
-	copy.Diff = fmt.Sprintf("Project file differs from template. Manual sync should show a diff before overwriting.\nprojectHash: %s\ntemplateHash: %s", projectHash, templateHash)
+	// Check normalized newline match when primary content is single-file text.
+	if len(hashFiles) == 1 && templatePrimary != "" &&
+		normalizedTemplateSyncContentHash([]byte(content)) == normalizedTemplateSyncContentHash([]byte(templatePrimary)) {
+		copy.Status = "synced"
+		copy.Diff = "Project file matches Template Library content (ignoring LF/CRLF line endings)."
+		copy.Issues = lintProjectCopy(ctx.projectRoot, copy)
+		return copy
+	}
+
+	copy.UnifiedDiff = computeUnifiedDiff("project/"+displayPath, "nexus/"+template.ID, content, templatePrimary)
+
+	primaryRel := normalizeProjectRelativePath(displayPath)
+	projectFileNorm := normalizedTemplateSyncContentHash([]byte(content))
+	templateFileNorm := normalizedTemplateSyncContentHash([]byte(templatePrimary))
+	if baseHash, managed := ctx.manifest[primaryRel]; managed && baseHash != "" {
+		projectRawHash := hashTemplateSyncContent([]byte(content))
+		templateRawHash := hashTemplateSyncContent([]byte(templatePrimary))
+		switch {
+		case projectRawHash == baseHash && templateRawHash != baseHash:
+			copy.Status = "template_updated"
+			copy.Diff = "Nexus template has updates available since the last sync."
+		case projectRawHash != baseHash && templateRawHash != baseHash:
+			copy.Status = "diverged"
+			copy.Diff = "Both Nexus template and project copy changed since the last sync."
+		default:
+			copy.Status = "project_modified"
+			copy.Diff = fmt.Sprintf("Project file differs from template. Manual sync should show a diff before overwriting.\nprojectHash: %s\ntemplateHash: %s", projectHash, templateHash)
+		}
+	} else if legacyNorm, ok := ctx.history.NormalizedFiles[primaryRel]; ok &&
+		projectFileNorm == legacyNorm && templateFileNorm != legacyNorm {
+		copy.Status = "template_updated"
+		copy.Diff = "Nexus template has updates available compared to the previous Nexus baseline."
+	} else {
+		copy.Status = "project_modified"
+		copy.Diff = fmt.Sprintf("Project file differs from template. Manual sync should show a diff before overwriting.\nprojectHash: %s\ntemplateHash: %s", projectHash, templateHash)
+	}
+
+	copy.Issues = lintProjectCopy(ctx.projectRoot, copy)
 	return copy
+}
+
+func isCopyExplicitlyOwned(owned map[string]bool, displayPath string, projections []ProjectCopyProjection) bool {
+	if len(owned) == 0 {
+		return false
+	}
+	if owned[normalizeProjectRelativePath(displayPath)] {
+		return true
+	}
+	for _, p := range projections {
+		if owned[normalizeProjectRelativePath(p.Path)] {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyDetachedOwnership(explicitlyOwned bool, displayPath string, projections []ProjectCopyProjection) (string, string) {
+	if explicitlyOwned {
+		return OwnershipProjectOwned, ""
+	}
+	if ok, reason := retiredTemplateReason(displayPath); ok {
+		return OwnershipRetiredTemplate, reason
+	}
+	for _, p := range projections {
+		if ok, reason := retiredTemplateReason(p.Path); ok {
+			return OwnershipRetiredTemplate, reason
+		}
+	}
+	if len(projections) > 0 {
+		allOpenCode := true
+		for _, p := range projections {
+			if p.Client != "opencode" {
+				allOpenCode = false
+				break
+			}
+		}
+		if allOpenCode {
+			return OwnershipUntracked, ""
+		}
+	}
+	return OwnershipProjectOwned, ""
 }
 
 func readProjectCopyContent(paths []string) string {

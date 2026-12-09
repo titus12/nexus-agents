@@ -4,11 +4,16 @@ import { NDataTable } from "naive-ui";
 import {
   ApiError,
   addProjectCopyFromTemplate,
+  adoptProjectCopy,
+  alignProjectCopyProjections,
   applyTemplateInitialization,
   applyKnowledgeProposal,
+  batchDeleteProjectCopies,
   checkKnowledgeUpdates,
+  createProjectCopy,
   createTemplate,
   deleteProject as deleteProjectApi,
+  deleteProjectCopy,
   deleteTemplate,
   detachProjectCopy,
   fetchBootstrap,
@@ -37,6 +42,8 @@ import {
   retrieveProjectKnowledge,
   findKnowledgeDirectory,
   previewTemplateInitialization,
+  promoteProjectCopy,
+  pushTemplateToProjects,
   refreshProjectKnowledgeExport,
   fetchSyncPreview,
   installCustomInfrastructure,
@@ -58,12 +65,30 @@ import {
   previewProjectTemplateReverseSync,
   applyProjectTemplateReverseSync,
   saveKnowledgeSyncProfile,
+  updateProjectCopy,
   updateProjectGroups,
   updateTemplate,
   updateInfrastructure,
 } from "./api";
 import { projectDeleteImpactMessage, upsertProject } from "./project-state";
 import { knowledgeJobPercent } from "./knowledge-progress";
+import {
+  buildTemplateFleetStatus,
+  clientDisplayLabel,
+  copyBadgeInfo,
+  copyClients,
+  copyHasDriftedProjection,
+  defaultCreateSkeleton,
+  effectiveOwnership,
+  filterWorkbenchCopies,
+  ownershipLabel,
+  ownershipTone,
+  parseUnifiedDiffLines,
+  summarizeWorkbenchHealth,
+  type TemplateFleetEntry,
+  type WorkbenchClientFilter,
+  type WorkbenchFilterTab,
+} from "./harness-workbench";
 import type {
   BootstrapData,
   InfrastructureItem,
@@ -98,9 +123,11 @@ import type {
   ProjectCopyKind,
   ProjectGroup,
   ProjectInput,
+  ProjectTemplateSyncFile,
   ProjectTemplateSyncPreview,
   ProjectTemplateReverseSyncPreview,
   SyncStatus,
+  TemplateFleetPushItem,
   TemplateInput,
   TemplateInitializationPreview,
   TemplateInitializationResult,
@@ -266,8 +293,65 @@ const modelRoutes = ref<ModelRoute[]>([]);
 const selectedTemplateKind = ref<TemplateKind>("agents");
 const selectedTemplate = ref<TemplateItem | null>(null);
 const templateForm = ref<TemplateInput>({});
+const templateDrawerTab = ref<"editor" | "fleet">("editor");
+const selectedFleetProjectIds = ref<string[]>([]);
+const fleetPushBusy = ref(false);
+const fleetPushResults = ref<TemplateFleetPushItem[]>([]);
 const selectedProjectCopy = ref<ProjectCopy | null>(null);
 const syncPreview = ref<ProjectCopy[]>([]);
+
+// Harness workbench state
+const workbenchTab = ref<WorkbenchFilterTab>("all");
+const workbenchClientFilter = ref<WorkbenchClientFilter>("all");
+const workbenchSearch = ref("");
+const batchSelectMode = ref(false);
+const selectedBatchCopyIds = ref<string[]>([]);
+const showBatchDeleteModal = ref(false);
+const batchDeleteBusy = ref(false);
+const batchDeleteError = ref("");
+
+// Project copy drawer editor / diff / promote state
+const copyDrawerTab = ref<"content" | "diff" | "files">("content");
+const copyEditing = ref(false);
+const copyEditorContent = ref("");
+const copyEditorCodexContent = ref("");
+const copyEditorSyncProjections = ref(true);
+const copyActionBusy = ref(false);
+const copyActionError = ref("");
+const showPromotePanel = ref(false);
+const promoteForm = ref({ name: "", slug: "", summary: "", overwrite: false });
+
+// Create project-owned config modal state
+const showCreateCopyModal = ref(false);
+const createCopyBusy = ref(false);
+const createCopyError = ref("");
+const createCopyForm = ref<{
+  kind: ProjectCopyKind;
+  name: string;
+  slug: string;
+  summary: string;
+  targets: string[];
+  content: string;
+  codexContent: string;
+}>({
+  kind: "rule",
+  name: "",
+  slug: "",
+  summary: "",
+  targets: ["claude", "codex"],
+  content: "",
+  codexContent: "",
+});
+
+// Add from template library modal state
+const showAddFromTemplateModal = ref(false);
+const addTemplateSearch = ref("");
+const addTemplateBusyId = ref("");
+const addTemplateError = ref("");
+
+// Fine-grained Sync Center state
+const selectedSyncPaths = ref<string[]>([]);
+const expandedSyncDiffPaths = ref<string[]>([]);
 const knowledgeExport = ref<KnowledgeExportData | null>(null);
 const knowledgeDocument = ref<KnowledgeRenderedDocument | null>(null);
 const knowledgeDirectory = ref<KnowledgeDirectoryResult | null>(null);
@@ -711,6 +795,88 @@ const currentProjectResourceCopies = computed(() => {
   return currentProjectCopies.value.filter((copy) => copy.kind === kind);
 });
 
+const currentProjectResourceKind = computed<ProjectCopyKind>(() => {
+  return projectResourceKindByPage[activePage.value] ?? "rule";
+});
+
+const currentProjectHealth = computed(() => summarizeWorkbenchHealth(currentProjectCopies.value));
+
+const currentProjectResourceHealth = computed(() => summarizeWorkbenchHealth(currentProjectResourceCopies.value));
+
+const filteredProjectResourceCopies = computed(() => {
+  return filterWorkbenchCopies(currentProjectResourceCopies.value, {
+    tab: workbenchTab.value,
+    client: workbenchClientFilter.value,
+    search: workbenchSearch.value,
+  });
+});
+
+const selectedBatchCopies = computed(() => {
+  const wanted = new Set(selectedBatchCopyIds.value);
+  return currentProjectResourceCopies.value.filter((copy) => wanted.has(copy.id));
+});
+
+const selectedBatchDeletePaths = computed(() => {
+  const paths = new Set<string>();
+  for (const copy of selectedBatchCopies.value) {
+    if (copy.projections?.length) {
+      for (const proj of copy.projections) {
+        if (proj.path) paths.add(proj.path);
+      }
+    } else if (copy.path) {
+      paths.add(copy.path);
+    }
+    for (const src of copy.sourcePaths ?? []) {
+      if (src) paths.add(src);
+    }
+  }
+  return [...paths].sort();
+});
+
+const availableTemplatesForCurrentKind = computed(() => {
+  const kindMap: Record<ProjectCopyKind, TemplateKind> = {
+    agent: "agents",
+    rule: "rules",
+    skill: "skills",
+  };
+  const items = templateLibrary.value[kindMap[currentProjectResourceKind.value]] ?? [];
+  const query = addTemplateSearch.value.trim().toLowerCase();
+  const installedIds = new Set(
+    currentProjectResourceCopies.value
+      .map((copy) => copy.origin?.templateId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  return items
+    .filter((item) => {
+      if (!query) return true;
+      return `${item.name} ${item.id} ${item.summary}`.toLowerCase().includes(query);
+    })
+    .map((item) => ({
+      item,
+      installed: installedIds.has(item.id),
+    }));
+});
+
+const selectedTemplateFleet = computed<TemplateFleetEntry[]>(() => {
+  if (!selectedTemplate.value) return [];
+  return buildTemplateFleetStatus(selectedTemplate.value, projects.value, projectConfigSets.value);
+});
+
+const selectedCopyDiffLines = computed(() => parseUnifiedDiffLines(selectedProjectCopy.value?.unifiedDiff));
+
+const selectedCopyOwnership = computed(() =>
+  selectedProjectCopy.value ? effectiveOwnership(selectedProjectCopy.value) : "project_owned",
+);
+
+function projectHealthFor(projectId: string) {
+  return summarizeWorkbenchHealth(projectConfigSets.value[projectId] ?? []);
+}
+
+function projectKindHealthFor(projectId: string, kind: ProjectCopyKind) {
+  const copies = (projectConfigSets.value[projectId] ?? []).filter((copy) => copy.kind === kind);
+  return summarizeWorkbenchHealth(copies);
+}
+
 const currentTemplateKind = computed(() => templateKindByPage[activePage.value] ?? "agents");
 
 const currentTemplateItems = computed<TemplateItem[]>(() => {
@@ -768,9 +934,7 @@ function formatDateTime(value: string): string {
 }
 
 
-const templateDrawerReadOnly = computed(() => {
-  return selectedTemplate.value?.kind === "rule" || selectedTemplate.value?.kind === "skill";
-});
+const templateDrawerReadOnly = computed(() => false);
 
 function pageTitle(page: Page): string {
   const titles: Record<Page, string> = {
@@ -850,19 +1014,32 @@ function templateForProjectCopy(copy: ProjectCopy): TemplateItem | undefined {
 }
 
 function projectCopySummary(copy: ProjectCopy): string {
+  const ownership = effectiveOwnership(copy);
+  if (ownership === "retired_template" && copy.retiredReason) return copy.retiredReason;
+  if (copy.summary) return copy.summary;
   const template = templateForProjectCopy(copy);
   if (template?.summary) return template.summary;
-  if (copy.status === "template_updated") return "Template has updates available. Open details to review the diff and sync manually.";
-  if (copy.status === "project_modified") return "Project copy has local edits. Open details to inspect the local change before syncing.";
-  if (copy.status === "diverged") return "Template and project copy both changed. Open details to decide the manual sync path.";
-  if (copy.status === "detached") return "Project-only configuration copy without a template origin.";
-  return "Synced project copy that follows its template origin.";
+  if (copy.status === "template_updated") return "上游模板有新版本，打开抽屉查看文本差异并决定是否同步。";
+  if (copy.status === "project_modified") return "项目副本相对模板有本地修改，可在抽屉中对比差异或反向提交。";
+  if (copy.status === "diverged") return "模板与项目副本双方均已修改，请打开抽屉查看差异决定合并方向。";
+  if (ownership === "untracked") return "外部工具或未纳管客户端配置，可收编为项目专属或直接删除。";
+  if (copy.status === "detached") return "项目专属配置，不会在模板同步中被覆盖。";
+  return "已与 Nexus 模板保持同步的配置副本。";
 }
 
 function projectCopyMeta(copy: ProjectCopy): string[] {
-  const origin = copy.origin?.templateId ? `from ${copy.origin.templateId}` : "project-only";
-  const base = copy.origin?.baseVersion ? `base v${copy.origin.baseVersion}` : "no base";
-  return [origin, base, copy.syncMode];
+  const ownership = effectiveOwnership(copy);
+  const origin =
+    ownership === "retired_template"
+      ? "已退役旧模板"
+      : ownership === "untracked"
+        ? "外部未纳管"
+        : copy.origin?.templateId
+          ? `来自 ${copy.origin.templateId}`
+          : "项目专属";
+  const clients = copyClients(copy).map(clientDisplayLabel).join(" · ");
+  const issuesCount = copy.issues?.length ?? 0;
+  return issuesCount > 0 ? [origin, clients, `⚠ ${issuesCount} 项体检`] : [origin, clients];
 }
 
 function projectCopyFooterChips(copy: ProjectCopy): string[] {
@@ -1023,6 +1200,11 @@ async function openProjectResource(projectId: string, page: Page) {
   syncProjectGroupSelection(projectId);
   activePage.value = page;
   drawerMode.value = null;
+  workbenchTab.value = "all";
+  workbenchClientFilter.value = "all";
+  workbenchSearch.value = "";
+  batchSelectMode.value = false;
+  selectedBatchCopyIds.value = [];
   if (page === "project-knowledge") {
     await loadKnowledgeStatus(projectId);
     return;
@@ -1660,6 +1842,9 @@ function knowledgeMaintenance(maintenance?: KnowledgeMaintenanceReport | null) {
 function openTemplateDrawer(kind: TemplateKind, item: TemplateItem) {
   selectedTemplateKind.value = kind;
   selectedTemplate.value = item;
+  templateDrawerTab.value = "editor";
+  selectedFleetProjectIds.value = [];
+  fleetPushResults.value = [];
   templateForm.value = {
     name: item.name,
     slug: item.slug,
@@ -1667,12 +1852,31 @@ function openTemplateDrawer(kind: TemplateKind, item: TemplateItem) {
     entry: item.entry,
     files: item.files ? [...item.files] : [],
     status: item.status,
+    content: item.content ?? "",
+    codexProjection: item.codexProjection ?? "",
   };
   drawerMode.value = "template";
 }
 
 function openProjectCopyDrawer(copy: ProjectCopy) {
   selectedProjectCopy.value = copy;
+  copyEditing.value = false;
+  copyActionError.value = "";
+  showPromotePanel.value = false;
+  copyEditorContent.value = copy.content ?? "";
+  const codexProj = (copy.projections ?? []).find((p) => p.client === "codex" && p.path.toLowerCase().endsWith(".toml"));
+  copyEditorCodexContent.value = codexProj?.content ?? "";
+  copyEditorSyncProjections.value = true;
+  promoteForm.value = {
+    name: copy.name,
+    slug: copy.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, ""),
+    summary: copy.summary ?? "",
+    overwrite: false,
+  };
+  copyDrawerTab.value = copy.unifiedDiff ? "diff" : "content";
   drawerMode.value = "project-copy";
 }
 
@@ -1682,12 +1886,64 @@ async function openSyncPreviewDrawer() {
   drawerMode.value = "sync-preview";
 }
 
+function defaultSelectedSyncPaths(files: ProjectTemplateSyncFile[]): string[] {
+  return files
+    .filter((f) => f.action === "create" || f.action === "update" || f.action === "delete")
+    .map((f) => f.path);
+}
+
+function isSyncFileSelectable(file: ProjectTemplateSyncFile): boolean {
+  return (
+    file.action === "create" ||
+    file.action === "update" ||
+    file.action === "delete" ||
+    file.action === "preserve_modified" ||
+    file.action === "preserve_unmanaged"
+  );
+}
+
+function toggleSyncPathSelection(path: string) {
+  const next = new Set(selectedSyncPaths.value);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  selectedSyncPaths.value = [...next];
+}
+
+function selectSyncPreset(preset: "safe" | "delete_only" | "updates_only" | "clear") {
+  const files = projectTemplateSyncPreview.value?.files ?? [];
+  if (preset === "clear") {
+    selectedSyncPaths.value = [];
+    return;
+  }
+  if (preset === "delete_only") {
+    selectedSyncPaths.value = files.filter((f) => f.action === "delete").map((f) => f.path);
+    return;
+  }
+  if (preset === "updates_only") {
+    selectedSyncPaths.value = files
+      .filter((f) => f.action === "create" || f.action === "update")
+      .map((f) => f.path);
+    return;
+  }
+  selectedSyncPaths.value = defaultSelectedSyncPaths(files);
+}
+
+function toggleSyncDiffExpand(path: string) {
+  const next = new Set(expandedSyncDiffPaths.value);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  expandedSyncDiffPaths.value = [...next];
+}
+
 async function openProjectTemplateSyncPreview() {
   if (!currentProject.value || projectTemplateSyncing.value) return;
   projectTemplateSyncing.value = true;
   projectTemplateSyncError.value = "";
   try {
-    projectTemplateSyncPreview.value = await previewProjectTemplateSync(currentProject.value.id);
+    const preview = await previewProjectTemplateSync(currentProject.value.id);
+    projectTemplateSyncPreview.value = preview;
+    selectedSyncPaths.value = defaultSelectedSyncPaths(preview.files);
+    expandedSyncDiffPaths.value = [];
     drawerMode.value = "template-sync-preview";
   } catch (err) {
     projectTemplateSyncError.value = err instanceof Error ? err.message : String(err);
@@ -2001,7 +2257,11 @@ async function applyCurrentProjectTemplateSync() {
   projectTemplateSyncing.value = true;
   projectTemplateSyncError.value = "";
   try {
-    const result = await applyProjectTemplateSync(project.id, plan.planId);
+    const result = await applyProjectTemplateSync(
+      project.id,
+      plan.planId,
+      selectedSyncPaths.value.length > 0 ? selectedSyncPaths.value : undefined,
+    );
     projects.value = upsertProject(projects.value, result.project);
     projectConfigSets.value = {
       ...projectConfigSets.value,
@@ -2009,6 +2269,7 @@ async function applyCurrentProjectTemplateSync() {
     };
     selectedProjectId.value = result.project.id;
     projectTemplateSyncPreview.value = null;
+    selectedSyncPaths.value = [];
     drawerMode.value = null;
     showToast("同步完成：新增 " + result.created + "，更新 " + result.updated + "，删除旧模板 " + result.deleted + "，保留 " + result.preserved + "，跳过 " + result.skipped + "。");
   } catch (err) {
@@ -2070,10 +2331,6 @@ async function createTemplateForCurrentPage() {
 
 async function saveTemplateDrawer() {
   if (!selectedTemplate.value) return;
-  if (templateDrawerReadOnly.value) {
-    showToast("Rule / Skill 详情在 V1 中只读，修改请新建模板。");
-    return;
-  }
   const updated = await updateTemplate(selectedTemplateKind.value, selectedTemplate.value.id, templateForm.value);
   templateLibrary.value = {
     ...templateLibrary.value,
@@ -2082,7 +2339,57 @@ async function saveTemplateDrawer() {
     ),
   };
   selectedTemplate.value = updated;
-  showToast(`已保存模板：${updated.name}`);
+  showToast(`已保存模板并落盘：${updated.name}`);
+}
+
+function toggleFleetProjectSelection(projectId: string) {
+  const next = new Set(selectedFleetProjectIds.value);
+  if (next.has(projectId)) next.delete(projectId);
+  else next.add(projectId);
+  selectedFleetProjectIds.value = [...next];
+}
+
+function selectFleetPreset(preset: "updatable" | "missing" | "all" | "clear") {
+  if (preset === "clear") {
+    selectedFleetProjectIds.value = [];
+    return;
+  }
+  const entries = selectedTemplateFleet.value;
+  if (preset === "updatable") {
+    selectedFleetProjectIds.value = entries
+      .filter((e) => e.status === "template_updated" || e.status === "project_modified" || e.status === "diverged")
+      .map((e) => e.projectId);
+    return;
+  }
+  if (preset === "missing") {
+    selectedFleetProjectIds.value = entries.filter((e) => e.status === "not_installed").map((e) => e.projectId);
+    return;
+  }
+  selectedFleetProjectIds.value = entries.filter((e) => e.status !== "synced").map((e) => e.projectId);
+}
+
+async function pushSelectedTemplateToFleet() {
+  if (!selectedTemplate.value || selectedFleetProjectIds.value.length === 0 || fleetPushBusy.value) return;
+  fleetPushBusy.value = true;
+  fleetPushResults.value = [];
+  try {
+    const result = await pushTemplateToProjects(
+      selectedTemplateKind.value,
+      selectedTemplate.value.id,
+      selectedFleetProjectIds.value,
+    );
+    fleetPushResults.value = result.results;
+    const currentId = selectedProjectId.value;
+    await refreshBootstrap();
+    if (currentId) selectedProjectId.value = currentId;
+    selectedFleetProjectIds.value = [];
+    const okCount = result.results.filter((r) => !r.error).length;
+    showToast(`已推送模板 ${result.template.name} 到 ${okCount}/${result.results.length} 个项目。`);
+  } catch (err) {
+    showToast(`批量推送失败：${errorMessage(err)}`);
+  } finally {
+    fleetPushBusy.value = false;
+  }
 }
 
 async function deleteSelectedTemplate() {
@@ -2369,17 +2676,298 @@ async function deleteProjectAction(project: Project) {
 }
 
 async function syncSelectedProjectCopy() {
-  if (!selectedProjectCopy.value || !currentProject.value) return;
-  const copy = await syncProjectCopy(currentProject.value.id, selectedProjectCopy.value.id);
-  replaceProjectCopy(currentProject.value.id, copy);
-  showToast(`已同步模板到项目副本：${copy.name}`);
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const copy = await syncProjectCopy(currentProject.value.id, selectedProjectCopy.value.id);
+    replaceProjectCopy(currentProject.value.id, copy);
+    copyEditorContent.value = copy.content ?? "";
+    copyEditing.value = false;
+    showToast(`已同步模板到项目副本：${copy.name}`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
 }
 
 async function detachSelectedProjectCopy() {
-  if (!selectedProjectCopy.value || !currentProject.value) return;
-  const copy = await detachProjectCopy(currentProject.value.id, selectedProjectCopy.value.id);
-  replaceProjectCopy(currentProject.value.id, copy);
-  showToast(`已解除模板关联：${copy.name}`);
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const copy = await detachProjectCopy(currentProject.value.id, selectedProjectCopy.value.id);
+    replaceProjectCopy(currentProject.value.id, copy);
+    showToast(`已解除模板关联并转为项目专属：${copy.name}`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
+}
+
+function applyProjectCopyMutation(project: Project, copies: ProjectCopy[], nextCopy?: ProjectCopy | null) {
+  projects.value = upsertProject(projects.value, project);
+  projectConfigSets.value = {
+    ...projectConfigSets.value,
+    [project.id]: copies,
+  };
+  if (nextCopy !== undefined) {
+    selectedProjectCopy.value = nextCopy;
+  }
+}
+
+async function saveProjectCopyEdits() {
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const hasCodexToml = (selectedProjectCopy.value.projections ?? []).some(
+      (p) => p.client === "codex" && p.path.toLowerCase().endsWith(".toml"),
+    );
+    const result = await updateProjectCopy(currentProject.value.id, selectedProjectCopy.value.id, {
+      content: copyEditorContent.value,
+      codexContent: hasCodexToml ? copyEditorCodexContent.value : undefined,
+      syncProjections: copyEditorSyncProjections.value,
+    });
+    applyProjectCopyMutation(result.project, result.copies, result.copy);
+    copyEditorContent.value = result.copy.content ?? "";
+    copyEditing.value = false;
+    showToast(`已保存配置修改：${result.copy.name}`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
+}
+
+async function deleteSelectedProjectCopy() {
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  const copy = selectedProjectCopy.value;
+  const paths = copy.projections?.map((p) => p.path) ?? [copy.path];
+  if (!window.confirm(`确定彻底删除配置「${copy.name}」吗？\n\n将删除磁盘文件：\n${paths.join("\n")}`)) {
+    return;
+  }
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const result = await deleteProjectCopy(currentProject.value.id, copy.id);
+    applyProjectCopyMutation(result.project, result.copies, null);
+    selectedBatchCopyIds.value = selectedBatchCopyIds.value.filter((id) => id !== copy.id);
+    drawerMode.value = null;
+    showToast(`已删除 ${copy.name}（共清理 ${result.deletedPaths.length} 个文件）`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
+}
+
+async function adoptSelectedProjectCopy() {
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const result = await adoptProjectCopy(currentProject.value.id, selectedProjectCopy.value.id);
+    applyProjectCopyMutation(result.project, result.copies, result.copy);
+    showToast(`已收编为项目专属配置：${result.copy.name}`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
+}
+
+async function alignSelectedProjectCopyProjections() {
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const result = await alignProjectCopyProjections(currentProject.value.id, selectedProjectCopy.value.id);
+    applyProjectCopyMutation(result.project, result.copies, result.copy);
+    showToast(`已对齐多客户端投影：${result.copy.name}`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
+}
+
+async function promoteSelectedProjectCopy() {
+  if (!selectedProjectCopy.value || !currentProject.value || copyActionBusy.value) return;
+  copyActionBusy.value = true;
+  copyActionError.value = "";
+  try {
+    const result = await promoteProjectCopy(currentProject.value.id, selectedProjectCopy.value.id, {
+      name: promoteForm.value.name.trim() || undefined,
+      slug: promoteForm.value.slug.trim() || undefined,
+      summary: promoteForm.value.summary.trim() || undefined,
+      overwrite: promoteForm.value.overwrite,
+    });
+    const kindMap: Record<ProjectCopyKind, TemplateKind> = {
+      agent: "agents",
+      rule: "rules",
+      skill: "skills",
+    };
+    const collection = kindMap[result.template.kind];
+    const existing = templateLibrary.value[collection].some((t) => t.id === result.template.id);
+    templateLibrary.value = {
+      ...templateLibrary.value,
+      [collection]: existing
+        ? templateLibrary.value[collection].map((t) => (t.id === result.template.id ? result.template : t))
+        : [...templateLibrary.value[collection], result.template],
+    };
+    applyProjectCopyMutation(result.project, result.copies, result.copy);
+    showPromotePanel.value = false;
+    showToast(`已升格发布为 Nexus 公共模板：${result.template.name}`);
+  } catch (err) {
+    copyActionError.value = errorMessage(err);
+  } finally {
+    copyActionBusy.value = false;
+  }
+}
+
+function openCreateCopyModal() {
+  const kind = currentProjectResourceKind.value;
+  createCopyError.value = "";
+  createCopyForm.value = {
+    kind,
+    name: "",
+    slug: "",
+    summary: "",
+    targets: kind === "rule" ? ["claude"] : ["claude", "codex"],
+    content: defaultCreateSkeleton(kind, "", ""),
+    codexContent: kind === "agent" ? 'name = "custom-agent"\nmodel = "gpt-6-luna"\nmodel_reasoning_effort = "high"\n' : "",
+  };
+  showCreateCopyModal.value = true;
+}
+
+function refreshCreateCopySkeleton() {
+  const f = createCopyForm.value;
+  const slug =
+    (f.slug || f.name)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || `custom-${f.kind}`;
+  f.content = defaultCreateSkeleton(f.kind, slug, f.summary);
+  if (f.kind === "agent") {
+    f.codexContent = `name = "${slug}"\nmodel = "gpt-6-luna"\nmodel_reasoning_effort = "high"\n`;
+  }
+}
+
+async function submitCreateProjectCopy() {
+  if (!currentProject.value || createCopyBusy.value) return;
+  const f = createCopyForm.value;
+  if (!f.name.trim() && !f.slug.trim()) {
+    createCopyError.value = "请填写配置名称或标识（slug）。";
+    return;
+  }
+  createCopyBusy.value = true;
+  createCopyError.value = "";
+  try {
+    const result = await createProjectCopy(currentProject.value.id, {
+      kind: f.kind,
+      name: f.name.trim() || f.slug.trim(),
+      slug: f.slug.trim() || undefined,
+      summary: f.summary.trim() || undefined,
+      targets: f.targets,
+      content: f.content,
+      codexContent: f.kind === "agent" ? f.codexContent : undefined,
+    });
+    applyProjectCopyMutation(result.project, result.copies);
+    showCreateCopyModal.value = false;
+    showToast(`已创建项目专属${kindLabel(f.kind)}：${result.copy.name}`);
+    openProjectCopyDrawer(result.copy);
+  } catch (err) {
+    createCopyError.value = errorMessage(err);
+  } finally {
+    createCopyBusy.value = false;
+  }
+}
+
+function openAddFromTemplateModal() {
+  addTemplateSearch.value = "";
+  addTemplateError.value = "";
+  addTemplateBusyId.value = "";
+  showAddFromTemplateModal.value = true;
+}
+
+async function addTemplateToCurrentProject(item: TemplateItem) {
+  if (!currentProject.value || addTemplateBusyId.value) return;
+  addTemplateBusyId.value = item.id;
+  addTemplateError.value = "";
+  try {
+    const added = await addProjectCopyFromTemplate(currentProject.value.id, item.kind, item.id);
+    const rescanned = await rescanProject(currentProject.value.id);
+    applyProjectCopyMutation(rescanned.project, rescanned.copies);
+    showToast(`已添加模板到项目：${added.name}`);
+  } catch (err) {
+    addTemplateError.value = errorMessage(err);
+  } finally {
+    addTemplateBusyId.value = "";
+  }
+}
+
+function toggleBatchSelectMode() {
+  batchSelectMode.value = !batchSelectMode.value;
+  if (!batchSelectMode.value) {
+    selectedBatchCopyIds.value = [];
+  }
+}
+
+function toggleBatchCopySelection(copyId: string) {
+  const next = new Set(selectedBatchCopyIds.value);
+  if (next.has(copyId)) next.delete(copyId);
+  else next.add(copyId);
+  selectedBatchCopyIds.value = [...next];
+}
+
+function selectAllRetiredInCurrentPage() {
+  const retiredIds = currentProjectResourceCopies.value
+    .filter((copy) => effectiveOwnership(copy) === "retired_template")
+    .map((copy) => copy.id);
+  batchSelectMode.value = true;
+  selectedBatchCopyIds.value = retiredIds;
+}
+
+function openBatchCleanupRetired() {
+  selectAllRetiredInCurrentPage();
+  if (selectedBatchCopyIds.value.length === 0) {
+    showToast("当前分类没有已退役旧模板需要清理。");
+    return;
+  }
+  batchDeleteError.value = "";
+  showBatchDeleteModal.value = true;
+}
+
+function openBatchDeleteSelected() {
+  if (selectedBatchCopyIds.value.length === 0) return;
+  batchDeleteError.value = "";
+  showBatchDeleteModal.value = true;
+}
+
+async function confirmBatchDelete() {
+  if (!currentProject.value || selectedBatchCopyIds.value.length === 0 || batchDeleteBusy.value) return;
+  batchDeleteBusy.value = true;
+  batchDeleteError.value = "";
+  try {
+    const result = await batchDeleteProjectCopies(currentProject.value.id, selectedBatchCopyIds.value);
+    applyProjectCopyMutation(result.project, result.copies);
+    showBatchDeleteModal.value = false;
+    batchSelectMode.value = false;
+    selectedBatchCopyIds.value = [];
+    if (selectedProjectCopy.value && !result.copies.some((c) => c.id === selectedProjectCopy.value?.id)) {
+      selectedProjectCopy.value = null;
+      if (drawerMode.value === "project-copy") drawerMode.value = null;
+    }
+    showToast(`已清理 ${result.deletedCount} 项配置（共删除 ${result.deletedPaths.length} 个文件）。`);
+  } catch (err) {
+    batchDeleteError.value = errorMessage(err);
+  } finally {
+    batchDeleteBusy.value = false;
+  }
 }
 
 async function runProxyTest() {
@@ -2547,13 +3135,34 @@ onMounted(loadData);
             <span class="project-caret" aria-hidden="true"></span>
             <span class="project-dot" :class="project.status"></span>
             <span class="project-name">{{ project.name }}</span>
-            <span class="project-mini">{{ project.configSummary.agents }}</span>
+            <span class="project-mini-group">
+              <span v-if="projectHealthFor(project.id).retiredCount > 0" class="project-mini-warn" :title="`${projectHealthFor(project.id).retiredCount} 项已退役旧模板待清理`">⚠{{ projectHealthFor(project.id).retiredCount }}</span>
+              <span class="project-mini">{{ projectHealthFor(project.id).activeCount }}</span>
+            </span>
           </button>
           <div v-show="isProjectExpanded(project.id)" class="project-children">
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-detail' }" type="button" @click="openProject(project.id)">Overview</button>
-            <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-agents' }" type="button" @click="openProjectResource(project.id, 'project-agents')">Agents</button>
-            <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-rules' }" type="button" @click="openProjectResource(project.id, 'project-rules')">Rules</button>
-            <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-skills' }" type="button" @click="openProjectResource(project.id, 'project-skills')">Skills</button>
+            <button class="project-child project-child-row" :class="{ active: selectedProjectId === project.id && activePage === 'project-agents' }" type="button" @click="openProjectResource(project.id, 'project-agents')">
+              <span>Agents</span>
+              <span class="project-child-badges">
+                <span v-if="projectKindHealthFor(project.id, 'agent').retiredCount > 0" class="project-mini-warn">⚠{{ projectKindHealthFor(project.id, 'agent').retiredCount }}</span>
+                <span class="project-child-count">{{ projectKindHealthFor(project.id, 'agent').activeCount }}</span>
+              </span>
+            </button>
+            <button class="project-child project-child-row" :class="{ active: selectedProjectId === project.id && activePage === 'project-rules' }" type="button" @click="openProjectResource(project.id, 'project-rules')">
+              <span>Rules</span>
+              <span class="project-child-badges">
+                <span v-if="projectKindHealthFor(project.id, 'rule').retiredCount > 0" class="project-mini-warn">⚠{{ projectKindHealthFor(project.id, 'rule').retiredCount }}</span>
+                <span class="project-child-count">{{ projectKindHealthFor(project.id, 'rule').activeCount }}</span>
+              </span>
+            </button>
+            <button class="project-child project-child-row" :class="{ active: selectedProjectId === project.id && activePage === 'project-skills' }" type="button" @click="openProjectResource(project.id, 'project-skills')">
+              <span>Skills</span>
+              <span class="project-child-badges">
+                <span v-if="projectKindHealthFor(project.id, 'skill').retiredCount > 0" class="project-mini-warn">⚠{{ projectKindHealthFor(project.id, 'skill').retiredCount }}</span>
+                <span class="project-child-count">{{ projectKindHealthFor(project.id, 'skill').activeCount }}</span>
+              </span>
+            </button>
             <button class="project-child" :class="{ active: selectedProjectId === project.id && activePage === 'project-knowledge' }" type="button" @click="openProjectResource(project.id, 'project-knowledge')">Knowledge Base</button>
           </div>
         </div>
@@ -2647,12 +3256,27 @@ onMounted(loadData);
 
           <section v-else-if="activePage === 'project-detail' && currentProject" class="page active">
             <div class="page-header">
-              <div class="page-description">{{ currentProject.name }} 当前展示运行时扫描到的项目配置副本，来源包括 .claude、.codex 和项目路由规则。本地导入信息从项目根目录的 .nexus 文件读取。</div>
+              <div class="page-description">{{ currentProject.name }} 的 Harness 配置总览：区分 Nexus 公共模板、项目专属配置与已退役旧模板，支持在同步中心按文件勾选应用与对比 Diff。</div>
               <div class="page-actions">
-                <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="syncCurrentProjectTemplates">{{ projectTemplateSyncing ? "同步中..." : "同步 Nexus 模板" }}</button>
+                <button class="btn-primary" type="button" :disabled="projectTemplateSyncing" @click="syncCurrentProjectTemplates">{{ projectTemplateSyncing ? "加载中..." : "同步中心（Sync & Diff）" }}</button>
                 <button class="btn-secondary" type="button" @click="rescanCurrentProject">重新扫描</button>
-                <button class="btn-secondary" type="button" @click="openSyncPreviewDrawer">同步预览</button>
+                <button class="btn-secondary" type="button" @click="openSyncPreviewDrawer">副本清单</button>
                 <button class="btn-secondary danger" type="button" @click="deleteProjectAction(currentProject)">从 Nexus 移除</button>
+              </div>
+            </div>
+            <div v-if="currentProjectHealth.retiredCount > 0 || currentProjectHealth.updatableCount > 0 || currentProjectHealth.driftedCount > 0" class="workbench-health-banner">
+              <div class="workbench-health-copy">
+                <strong>Harness 配置待治理</strong>
+                <span>
+                  <template v-if="currentProjectHealth.retiredCount > 0">检测到 <b>{{ currentProjectHealth.retiredCount }}</b> 项已退役旧模板</template>
+                  <template v-if="currentProjectHealth.retiredCount > 0 && (currentProjectHealth.updatableCount > 0 || currentProjectHealth.driftedCount > 0)"> · </template>
+                  <template v-if="currentProjectHealth.updatableCount > 0"><b>{{ currentProjectHealth.updatableCount }}</b> 项上游模板可更新</template>
+                  <template v-if="currentProjectHealth.updatableCount > 0 && currentProjectHealth.driftedCount > 0"> · </template>
+                  <template v-if="currentProjectHealth.driftedCount > 0"><b>{{ currentProjectHealth.driftedCount }}</b> 组多端投影漂移</template>
+                </span>
+              </div>
+              <div class="workbench-health-actions">
+                <button class="btn-primary" type="button" :disabled="projectTemplateSyncing" @click="openProjectTemplateSyncPreview">打开同步中心处理</button>
               </div>
             </div>
             <section class="panel panel-pad local-import-panel">
@@ -2977,13 +3601,132 @@ onMounted(loadData);
             </div>
           </section>
 <section v-else-if="activePage === 'project-agents' || activePage === 'project-rules' || activePage === 'project-skills'" class="page active">
-            <div class="page-description">Project Config Set 中的项目副本。卡片保持模板库样式，版本、hash 和同步操作放在详情抽屉里。</div>
-            <div class="asset-grid">
-              <article v-for="copy in currentProjectResourceCopies" :key="copy.id" class="asset-card project-copy" :class="[copy.kind, projectCopyModelClass(copy)]">
+            <div class="workbench-header">
+              <div class="page-description">Project Config Set 配置治理工作台：清晰区分 Nexus 模板、项目专属配置与已退役旧模板，支持就地新建、在线编辑、多端对齐与批量清理。</div>
+              <div class="page-actions">
+                <button class="btn-primary" type="button" @click="openCreateCopyModal">+ 新建项目专属</button>
+                <button class="btn-secondary" type="button" @click="openAddFromTemplateModal">+ 从模板库添加</button>
+                <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="openProjectTemplateSyncPreview">同步中心</button>
+                <button class="btn-secondary" :class="{ 'is-selected': batchSelectMode }" type="button" @click="toggleBatchSelectMode">{{ batchSelectMode ? "退出批量" : "批量管理" }}</button>
+              </div>
+            </div>
+
+            <div
+              v-if="currentProjectResourceHealth.retiredCount > 0 || currentProjectResourceHealth.updatableCount > 0 || currentProjectResourceHealth.driftedCount > 0 || currentProjectResourceHealth.lintIssueCount > 0"
+              class="workbench-health-banner"
+            >
+              <div class="workbench-health-copy">
+                <strong>{{ kindLabel(currentProjectResourceKind) }} 诊断提醒</strong>
+                <span>
+                  <template v-if="currentProjectResourceHealth.retiredCount > 0"><b>{{ currentProjectResourceHealth.retiredCount }}</b> 项已退役旧模板</template>
+                  <template v-if="currentProjectResourceHealth.retiredCount > 0 && currentProjectResourceHealth.updatableCount > 0"> · </template>
+                  <template v-if="currentProjectResourceHealth.updatableCount > 0"><b>{{ currentProjectResourceHealth.updatableCount }}</b> 项上游模板可更新</template>
+                  <template v-if="(currentProjectResourceHealth.retiredCount > 0 || currentProjectResourceHealth.updatableCount > 0) && currentProjectResourceHealth.driftedCount > 0"> · </template>
+                  <template v-if="currentProjectResourceHealth.driftedCount > 0"><b>{{ currentProjectResourceHealth.driftedCount }}</b> 项多端投影漂移</template>
+                  <template v-if="(currentProjectResourceHealth.retiredCount > 0 || currentProjectResourceHealth.updatableCount > 0 || currentProjectResourceHealth.driftedCount > 0) && currentProjectResourceHealth.lintIssueCount > 0"> · </template>
+                  <template v-if="currentProjectResourceHealth.lintIssueCount > 0"><b>{{ currentProjectResourceHealth.lintIssueCount }}</b> 条静态体检提示</template>
+                </span>
+              </div>
+              <div class="workbench-health-actions">
+                <button
+                  v-if="currentProjectResourceHealth.retiredCount > 0"
+                  class="btn-secondary danger"
+                  type="button"
+                  @click="openBatchCleanupRetired"
+                >一键清理已退役项 ({{ currentProjectResourceHealth.retiredCount }})</button>
+                <button
+                  v-if="currentProjectResourceHealth.updatableCount > 0"
+                  class="btn-secondary"
+                  type="button"
+                  @click="openProjectTemplateSyncPreview"
+                >查看模板更新</button>
+              </div>
+            </div>
+
+            <div class="workbench-toolbar">
+              <div class="workbench-tabs" role="tablist" aria-label="按归属筛选">
+                <button class="workbench-tab" :class="{ active: workbenchTab === 'all' }" type="button" @click="workbenchTab = 'all'">
+                  全部 <span>{{ currentProjectResourceHealth.total }}</span>
+                </button>
+                <button class="workbench-tab" :class="{ active: workbenchTab === 'project_owned' }" type="button" @click="workbenchTab = 'project_owned'">
+                  项目专属 <span>{{ currentProjectResourceHealth.projectOwnedCount }}</span>
+                </button>
+                <button class="workbench-tab" :class="{ active: workbenchTab === 'nexus_managed' }" type="button" @click="workbenchTab = 'nexus_managed'">
+                  Nexus 模板 <span>{{ currentProjectResourceHealth.nexusManagedCount }}</span>
+                </button>
+                <button class="workbench-tab" :class="{ active: workbenchTab === 'attention', warn: currentProjectResourceHealth.attentionCount > 0 }" type="button" @click="workbenchTab = 'attention'">
+                  待处理 <span>{{ currentProjectResourceHealth.attentionCount }}</span>
+                </button>
+                <button
+                  v-if="currentProjectResourceHealth.untrackedCount > 0"
+                  class="workbench-tab"
+                  :class="{ active: workbenchTab === 'untracked' }"
+                  type="button"
+                  @click="workbenchTab = 'untracked'"
+                >
+                  外部工具 <span>{{ currentProjectResourceHealth.untrackedCount }}</span>
+                </button>
+              </div>
+              <div class="workbench-filters">
+                <input v-model="workbenchSearch" class="field-input workbench-search" type="search" placeholder="搜索名称、路径或说明..." />
+                <div class="workbench-client-pills">
+                  <button class="workbench-pill" :class="{ active: workbenchClientFilter === 'all' }" type="button" @click="workbenchClientFilter = 'all'">全部端</button>
+                  <button class="workbench-pill" :class="{ active: workbenchClientFilter === 'claude' }" type="button" @click="workbenchClientFilter = 'claude'">Claude</button>
+                  <button class="workbench-pill" :class="{ active: workbenchClientFilter === 'codex' }" type="button" @click="workbenchClientFilter = 'codex'">Codex</button>
+                  <button class="workbench-pill" :class="{ active: workbenchClientFilter === 'opencode' }" type="button" @click="workbenchClientFilter = 'opencode'">OpenCode</button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="batchSelectMode || selectedBatchCopyIds.length > 0" class="workbench-batch-bar">
+              <span>已选择 <strong>{{ selectedBatchCopyIds.length }}</strong> 项（共涉及 {{ selectedBatchDeletePaths.length }} 个磁盘文件）</span>
+              <div class="workbench-batch-actions">
+                <button
+                  v-if="currentProjectResourceHealth.retiredCount > 0"
+                  class="btn-secondary"
+                  type="button"
+                  @click="selectAllRetiredInCurrentPage"
+                >全选已退役项 ({{ currentProjectResourceHealth.retiredCount }})</button>
+                <button class="btn-secondary" type="button" @click="selectedBatchCopyIds = []">清空</button>
+                <button
+                  class="btn-secondary danger"
+                  type="button"
+                  :disabled="selectedBatchCopyIds.length === 0"
+                  @click="openBatchDeleteSelected"
+                >批量删除所选 ({{ selectedBatchCopyIds.length }})</button>
+              </div>
+            </div>
+
+            <div v-if="filteredProjectResourceCopies.length === 0" class="empty-state">
+              <div class="section-title">当前筛选下暂无 {{ kindLabel(currentProjectResourceKind) }} 配置</div>
+              <p class="muted">可以点击右上角“+ 新建项目专属”创建该项目独有的配置，或“+ 从模板库添加”按需引入 Nexus 模板。</p>
+            </div>
+            <div v-else class="asset-grid">
+              <article
+                v-for="copy in filteredProjectResourceCopies"
+                :key="copy.id"
+                class="asset-card project-copy" :class="[copy.kind, projectCopyModelClass(copy)]"
+                :data-ownership="effectiveOwnership(copy)"
+                :data-selected="selectedBatchCopyIds.includes(copy.id) ? 'true' : undefined"
+              >
                 <div class="asset-card-header">
                   <div class="asset-icon" :class="kindIcon(copy.kind)" aria-hidden="true"></div>
-                  <div><div class="asset-title">{{ copy.name }}</div><div class="asset-meta">{{ copy.kind }} copy / from {{ copy.origin?.templateId || 'project-only' }}</div></div>
-                  <span class="chip" :class="`chip-${statusTone(copy.status)}`">{{ copy.status }}</span>
+                  <div>
+                    <div class="asset-title">{{ copy.name }}</div>
+                    <div class="asset-meta">{{ ownershipLabel(effectiveOwnership(copy)) }} · {{ copy.kind }}</div>
+                  </div>
+                  <div class="card-header-right">
+                    <input
+                      v-if="batchSelectMode || effectiveOwnership(copy) === 'retired_template'"
+                      class="card-batch-checkbox"
+                      type="checkbox"
+                      :checked="selectedBatchCopyIds.includes(copy.id)"
+                      :title="`勾选 ${copy.name} 用于批量清理`"
+                      @click.stop
+                      @change="toggleBatchCopySelection(copy.id)"
+                    />
+                    <span class="chip" :class="`chip-${copyBadgeInfo(copy).tone}`">{{ copyBadgeInfo(copy).label }}</span>
+                  </div>
                 </div>
                 <div class="asset-card-body">
                   <div class="asset-desc">{{ projectCopySummary(copy) }}</div>
@@ -3347,6 +4090,127 @@ requires_openai_auth = true</pre>
       </section>
     </div>
 
+    <div v-if="showCreateCopyModal" class="modal-backdrop" @click.self="showCreateCopyModal = false">
+      <section class="modal workbench-modal">
+        <div class="modal-header">
+          <div>
+            <div class="panel-title">新建项目专属 {{ kindLabel(createCopyForm.kind) }}</div>
+            <div class="drawer-subtitle">直接写入当前项目目录并登记为项目专属配置，后续模板同步不会覆盖。</div>
+          </div>
+          <button class="icon-btn" type="button" @click="showCreateCopyModal = false">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="workbench-form-grid">
+            <label class="field-label">
+              名称
+              <input v-model="createCopyForm.name" class="field-input" placeholder="例如 rtc-protocol-rules" />
+            </label>
+            <label class="field-label">
+              文件名标识 (slug，可选)
+              <input v-model="createCopyForm.slug" class="field-input mono" placeholder="留空则按名称自动生成" />
+            </label>
+          </div>
+          <label class="field-label">
+            简要说明
+            <input v-model="createCopyForm.summary" class="field-input" placeholder="一句话说明该配置的适用范围和职责" />
+          </label>
+          <div v-if="createCopyForm.kind !== 'rule'" class="workbench-targets-row">
+            <span class="field-label">投影目标客户端</span>
+            <div class="project-group-options">
+              <label class="project-group-option"><input v-model="createCopyForm.targets" type="checkbox" value="claude" /><span>Claude Code</span></label>
+              <label class="project-group-option"><input v-model="createCopyForm.targets" type="checkbox" value="codex" /><span>Codex (.agents / .codex)</span></label>
+              <label class="project-group-option"><input v-model="createCopyForm.targets" type="checkbox" value="opencode" /><span>OpenCode</span></label>
+            </div>
+          </div>
+          <div class="workbench-editor-head">
+            <span class="field-label">配置正文 (Markdown)</span>
+            <button class="link-btn" type="button" @click="refreshCreateCopySkeleton">按名称重置骨架</button>
+          </div>
+          <textarea v-model="createCopyForm.content" class="field-textarea workbench-code-editor mono" rows="12"></textarea>
+          <template v-if="createCopyForm.kind === 'agent' && createCopyForm.targets.includes('codex')">
+            <label class="field-label">
+              Codex TOML 投影 (.codex/agents/*.toml)
+              <textarea v-model="createCopyForm.codexContent" class="field-textarea workbench-code-editor mono" rows="4"></textarea>
+            </label>
+          </template>
+          <div v-if="createCopyError" class="notice danger">{{ createCopyError }}</div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" type="button" :disabled="createCopyBusy" @click="showCreateCopyModal = false">取消</button>
+          <button class="btn-primary" type="button" :disabled="createCopyBusy || (!createCopyForm.name.trim() && !createCopyForm.slug.trim())" @click="submitCreateProjectCopy">{{ createCopyBusy ? "创建中..." : "创建并写入项目" }}</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="showAddFromTemplateModal" class="modal-backdrop" @click.self="showAddFromTemplateModal = false">
+      <section class="modal workbench-modal">
+        <div class="modal-header">
+          <div>
+            <div class="panel-title">从模板库添加 {{ kindLabel(currentProjectResourceKind) }}</div>
+            <div class="drawer-subtitle">按需为 {{ currentProject?.name }} 挂载单个 Nexus 模板，无需全量覆盖其他配置。</div>
+          </div>
+          <button class="icon-btn" type="button" @click="showAddFromTemplateModal = false">×</button>
+        </div>
+        <div class="modal-body">
+          <input v-model="addTemplateSearch" class="field-input" type="search" placeholder="搜索模板名称或描述..." />
+          <div v-if="addTemplateError" class="notice danger">{{ addTemplateError }}</div>
+          <div v-if="availableTemplatesForCurrentKind.length === 0" class="empty-inline">当前模板库中没有可添加的 {{ kindLabel(currentProjectResourceKind) }} 模板。</div>
+          <div v-else class="workbench-template-picker">
+            <article v-for="entry in availableTemplatesForCurrentKind" :key="entry.item.id" class="workbench-template-row">
+              <div class="workbench-template-info">
+                <div class="workbench-template-title">
+                  <strong>{{ entry.item.name }}</strong>
+                  <span class="chip chip-gray mono">{{ entry.item.id }}</span>
+                  <span v-if="entry.installed" class="chip chip-green">已在项目中</span>
+                </div>
+                <p class="muted">{{ entry.item.summary }}</p>
+              </div>
+              <button
+                class="btn-secondary"
+                type="button"
+                :disabled="entry.installed || addTemplateBusyId === entry.item.id"
+                @click="addTemplateToCurrentProject(entry.item)"
+              >{{ entry.installed ? "已添加" : (addTemplateBusyId === entry.item.id ? "添加中..." : "添加到项目") }}</button>
+            </article>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" type="button" @click="showAddFromTemplateModal = false">关闭</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="showBatchDeleteModal" class="modal-backdrop" @click.self="showBatchDeleteModal = false">
+      <section class="modal workbench-modal">
+        <div class="modal-header">
+          <div>
+            <div class="panel-title">确认批量清理配置</div>
+            <div class="drawer-subtitle">将删除以下 {{ selectedBatchCopies.length }} 项配置在全部客户端目录下的对应文件（共 {{ selectedBatchDeletePaths.length }} 个文件）。</div>
+          </div>
+          <button class="icon-btn" type="button" @click="showBatchDeleteModal = false">×</button>
+        </div>
+        <div class="modal-body">
+          <div v-if="batchDeleteError" class="notice danger">{{ batchDeleteError }}</div>
+          <div class="workbench-batch-preview-section">
+            <div class="section-title">待清理配置项 ({{ selectedBatchCopies.length }})</div>
+            <div class="workbench-chip-wrap">
+              <span v-for="copy in selectedBatchCopies" :key="copy.id" class="chip" :class="`chip-${copyBadgeInfo(copy).tone}`">
+                {{ copy.name }} · {{ ownershipLabel(effectiveOwnership(copy)) }}
+              </span>
+            </div>
+          </div>
+          <div class="workbench-batch-preview-section">
+            <div class="section-title">受影响的磁盘文件路径 ({{ selectedBatchDeletePaths.length }})</div>
+            <pre class="code-block workbench-paths-preview">{{ selectedBatchDeletePaths.join("\n") }}</pre>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" type="button" :disabled="batchDeleteBusy" @click="showBatchDeleteModal = false">取消</button>
+          <button class="btn-secondary danger" type="button" :disabled="batchDeleteBusy || selectedBatchCopies.length === 0" @click="confirmBatchDelete">{{ batchDeleteBusy ? "正在清理..." : `确认删除 ${selectedBatchCopies.length} 项` }}</button>
+        </div>
+      </section>
+    </div>
+
     <div v-if="drawerMode" class="drawer-backdrop" @click.self="closeDrawer">
       <aside class="drawer">
         <template v-if="drawerMode === 'template' && selectedTemplate">
@@ -3354,7 +4218,11 @@ requires_openai_auth = true</pre>
             <div><div class="drawer-title">{{ selectedTemplate.name }}</div><div class="drawer-subtitle">{{ kindLabel(selectedTemplate.kind) }} Template / {{ selectedTemplate.id }}</div></div>
             <button class="icon-btn" type="button" @click="closeDrawer">×</button>
           </div>
-          <div class="drawer-body template-drawer-body">
+          <div class="template-sync-direction-switch" role="tablist" aria-label="模板详情标签">
+            <button class="btn-secondary" :class="{ 'is-selected': templateDrawerTab === 'editor' }" type="button" @click="templateDrawerTab = 'editor'">模板编辑</button>
+            <button class="btn-secondary" :class="{ 'is-selected': templateDrawerTab === 'fleet' }" type="button" @click="templateDrawerTab = 'fleet'">跨项目应用 ({{ selectedTemplateFleet.filter((f) => f.status !== 'not_installed').length }}/{{ selectedTemplateFleet.length }})</button>
+          </div>
+          <div v-if="templateDrawerTab === 'editor'" class="drawer-body template-drawer-body">
             <label class="field-label">Name<input v-model="templateForm.name" class="field-input" :readonly="templateDrawerReadOnly" /></label>
             <label class="field-label">Summary<textarea v-model="templateForm.summary" class="field-textarea template-summary-textarea" :readonly="templateDrawerReadOnly"></textarea></label>
             <div class="detail-list template-detail-list">
@@ -3370,43 +4238,203 @@ requires_openai_auth = true</pre>
               <div v-if="selectedTemplate.mcp?.length"><span>MCP</span><strong>{{ selectedTemplate.mcp.join(', ') }}</strong></div>
               <div v-if="selectedTemplate.claudeSource"><span>Claude source</span><strong>{{ selectedTemplate.claudeSource }}</strong></div>
             </div>
-            <div class="drawer-preview-stack">
-              <pre class="code-block drawer-preview-block">{{ selectedTemplate.content || selectedTemplate.files?.join('\n') || 'single-file template' }}</pre>
-              <pre v-if="selectedTemplate.codexProjection" class="code-block drawer-preview-block">{{ selectedTemplate.codexProjection }}</pre>
-              <pre v-if="selectedTemplate.sourcePaths?.length" class="code-block drawer-preview-block compact">{{ selectedTemplate.sourcePaths.join('\n') }}</pre>
+            <label class="field-label">
+              模板正文（保存后直接写回 templates/ 磁盘文件）
+              <textarea v-model="templateForm.content" class="field-textarea workbench-code-editor mono" rows="14"></textarea>
+            </label>
+            <label v-if="selectedTemplate.kind === 'agent' || selectedTemplate.codexProjection" class="field-label">
+              Codex TOML 投影
+              <textarea v-model="templateForm.codexProjection" class="field-textarea workbench-code-editor mono" rows="6"></textarea>
+            </label>
+            <pre v-if="selectedTemplate.sourcePaths?.length" class="code-block drawer-preview-block compact">{{ selectedTemplate.sourcePaths.join('\n') }}</pre>
+          </div>
+          <div v-else class="drawer-body template-sync-preview-body">
+            <div class="notice">
+              查看所有已导入项目对模板 <strong>{{ selectedTemplate.name }}</strong> 的应用状态，勾选需要更新或安装的项目后即可批量推送。
             </div>
-            <div v-if="templateDrawerReadOnly" class="notice">Rule / Skill 内容在 V1 抽屉中只读；需要沉淀新版本时，请在模板库手动新建模板。</div>
+            <div class="workbench-preset-bar">
+              <button class="btn-secondary" type="button" @click="selectFleetPreset('updatable')">全选可更新</button>
+              <button class="btn-secondary" type="button" @click="selectFleetPreset('missing')">全选未安装</button>
+              <button class="btn-secondary" type="button" @click="selectFleetPreset('all')">全选未同步</button>
+              <button class="btn-secondary" type="button" @click="selectFleetPreset('clear')">清空</button>
+            </div>
+            <div v-if="fleetPushResults.length > 0" class="notice success">
+              最近推送：成功 {{ fleetPushResults.filter((r) => !r.error).length }} 项，失败 {{ fleetPushResults.filter((r) => Boolean(r.error)).length }} 项。
+            </div>
+            <div v-if="selectedTemplateFleet.length === 0" class="empty-inline">当前没有已导入项目。</div>
+            <div v-else class="template-sync-file-list">
+              <label v-for="entry in selectedTemplateFleet" :key="entry.projectId" class="template-sync-file workbench-check-row">
+                <input
+                  type="checkbox"
+                  :checked="selectedFleetProjectIds.includes(entry.projectId)"
+                  @change="toggleFleetProjectSelection(entry.projectId)"
+                />
+                <div class="workbench-check-body">
+                  <div class="template-sync-file-head">
+                    <strong>{{ entry.projectName }}</strong>
+                    <span class="chip" :class="`chip-${statusTone(entry.status)}`">{{ entry.status === 'not_installed' ? '未安装' : entry.status }}</span>
+                  </div>
+                  <small class="dim mono">{{ entry.projectType }}{{ entry.copyPath ? ` · ${entry.copyPath}` : '' }}</small>
+                </div>
+              </label>
+            </div>
           </div>
           <div class="drawer-footer">
-            <button class="btn-secondary danger" type="button" @click="deleteSelectedTemplate">删除模板</button>
-            <button class="btn-primary" type="button" @click="saveTemplateDrawer">保存</button>
+            <template v-if="templateDrawerTab === 'editor'">
+              <button class="btn-secondary danger" type="button" @click="deleteSelectedTemplate">删除模板</button>
+              <button class="btn-primary" type="button" @click="saveTemplateDrawer">保存并落盘</button>
+            </template>
+            <template v-else>
+              <button class="btn-secondary" type="button" @click="closeDrawer">关闭</button>
+              <button class="btn-primary" type="button" :disabled="fleetPushBusy || selectedFleetProjectIds.length === 0" @click="pushSelectedTemplateToFleet">{{ fleetPushBusy ? "推送中..." : `推送到所选项目 (${selectedFleetProjectIds.length})` }}</button>
+            </template>
           </div>
         </template>
 
         <template v-else-if="drawerMode === 'project-copy' && selectedProjectCopy">
           <div class="drawer-header">
-            <div><div class="drawer-title">{{ selectedProjectCopy.name }}</div><div class="drawer-subtitle">{{ selectedProjectCopy.kind }} copy / {{ currentProject?.name }}</div></div>
+            <div>
+              <div class="drawer-title">{{ selectedProjectCopy.name }}</div>
+              <div class="drawer-subtitle">{{ selectedProjectCopy.kind }} · {{ currentProject?.name }} · {{ ownershipLabel(selectedCopyOwnership) }}</div>
+            </div>
             <button class="icon-btn" type="button" @click="closeDrawer">×</button>
           </div>
-          <div class="drawer-body project-copy-drawer-body">
-            <div class="detail-list compact-detail-list">
-              <div><span>status</span><strong>{{ selectedProjectCopy.status }}</strong></div>
-              <div><span>path</span><strong>{{ selectedProjectCopy.path }}</strong></div>
-              <div><span>origin.templateId</span><strong>{{ selectedProjectCopy.origin?.templateId || 'project-only' }}</strong></div>
-              <div><span>origin.baseVersion</span><strong>{{ selectedProjectCopy.origin?.baseVersion || '-' }}</strong></div>
-              <div><span>origin.baseHash</span><strong>{{ selectedProjectCopy.origin?.baseHash || '-' }}</strong></div>
-              <div><span>localVersion</span><strong>{{ selectedProjectCopy.localVersion }}</strong></div>
-              <div><span>syncMode</span><strong>{{ selectedProjectCopy.syncMode }}</strong></div>
-            </div>
-            <div class="drawer-preview-stack">
-              <pre class="code-block drawer-preview-block">{{ selectedProjectCopy.content || selectedProjectCopy.diff || 'No project content loaded.' }}</pre>
-              <pre v-if="selectedProjectCopy.diff" class="code-block drawer-preview-block compact">{{ selectedProjectCopy.diff }}</pre>
-              <pre v-if="selectedProjectCopy.sourcePaths?.length" class="code-block drawer-preview-block compact">{{ selectedProjectCopy.sourcePaths.join('\n') }}</pre>
-            </div>
+          <div class="template-sync-direction-switch" role="tablist" aria-label="配置详情视图">
+            <button class="btn-secondary" :class="{ 'is-selected': copyDrawerTab === 'content' }" type="button" @click="copyDrawerTab = 'content'">内容 / 编辑</button>
+            <button
+              v-if="selectedProjectCopy.unifiedDiff"
+              class="btn-secondary"
+              :class="{ 'is-selected': copyDrawerTab === 'diff' }"
+              type="button"
+              @click="copyDrawerTab = 'diff'"
+            >差异对比 (Diff)</button>
+            <button class="btn-secondary" :class="{ 'is-selected': copyDrawerTab === 'files' }" type="button" @click="copyDrawerTab = 'files'">文件与元数据 ({{ selectedProjectCopy.projections?.length || 1 }})</button>
           </div>
-          <div class="drawer-footer">
-            <button class="btn-secondary" type="button" @click="detachSelectedProjectCopy">解除关联</button>
-            <button class="btn-primary" type="button" @click="syncSelectedProjectCopy">同步模板</button>
+          <div class="drawer-body project-copy-drawer-body">
+            <div v-if="copyActionError" class="notice danger">{{ copyActionError }}</div>
+
+            <div v-if="selectedCopyOwnership === 'retired_template'" class="notice danger">
+              <strong>已退役旧模板：</strong>{{ selectedProjectCopy.retiredReason || "当前 Nexus 模板库已移除该条目。可以直接彻底清理，或收编为项目专属配置以保留。" }}
+            </div>
+
+            <div v-if="selectedProjectCopy.projections?.length" class="workbench-projections-bar">
+              <span class="muted">客户端投影</span>
+              <div class="workbench-chip-wrap">
+                <span
+                  v-for="proj in selectedProjectCopy.projections"
+                  :key="proj.path"
+                  class="chip"
+                  :class="proj.status === 'drifted' ? 'chip-orange' : 'chip-teal'"
+                  :title="proj.path"
+                >{{ clientDisplayLabel(proj.client) }} · {{ proj.status === 'drifted' ? '漂移' : '一致' }}</span>
+              </div>
+              <button
+                v-if="copyHasDriftedProjection(selectedProjectCopy)"
+                class="btn-secondary"
+                type="button"
+                :disabled="copyActionBusy"
+                @click="alignSelectedProjectCopyProjections"
+              >对齐多端投影</button>
+            </div>
+
+            <div v-if="selectedProjectCopy.issues?.length" class="workbench-linter-box">
+              <div class="workbench-linter-head">Harness 静态体检 ({{ selectedProjectCopy.issues.length }})</div>
+              <ul class="workbench-linter-list">
+                <li v-for="(issue, idx) in selectedProjectCopy.issues" :key="`${issue.code}-${idx}`" :class="issue.severity">
+                  <span class="chip" :class="issue.severity === 'error' ? 'chip-red' : 'chip-orange'">{{ issue.code }}</span>
+                  <span>{{ issue.message }}</span>
+                </li>
+              </ul>
+            </div>
+
+            <div v-if="showPromotePanel" class="workbench-promote-card">
+              <div class="section-title">升格发布为 Nexus 公共模板</div>
+              <p class="muted">将当前项目配置写入 Nexus 的 <code>templates/</code> 目录，并加入模板库供其他项目复用。</p>
+              <div class="workbench-form-grid">
+                <label class="field-label">模板名称<input v-model="promoteForm.name" class="field-input" /></label>
+                <label class="field-label">模板标识 (slug)<input v-model="promoteForm.slug" class="field-input mono" /></label>
+              </div>
+              <label class="field-label">模板摘要<input v-model="promoteForm.summary" class="field-input" /></label>
+              <label class="project-group-option"><input v-model="promoteForm.overwrite" type="checkbox" /><span>若 templates/ 下已存在同名模板文件则允许覆盖</span></label>
+              <div class="workbench-health-actions">
+                <button class="btn-secondary" type="button" :disabled="copyActionBusy" @click="showPromotePanel = false">取消</button>
+                <button class="btn-primary" type="button" :disabled="copyActionBusy" @click="promoteSelectedProjectCopy">{{ copyActionBusy ? "发布中..." : "确认发布到模板库" }}</button>
+              </div>
+            </div>
+
+            <template v-if="copyDrawerTab === 'content'">
+              <div class="workbench-editor-head">
+                <span class="mono dim">{{ selectedProjectCopy.path }}</span>
+                <button v-if="!copyEditing" class="btn-secondary" type="button" @click="copyEditing = true">在线编辑</button>
+                <button v-else class="btn-secondary" type="button" @click="copyEditing = false; copyEditorContent = selectedProjectCopy.content || ''">取消编辑</button>
+              </div>
+              <template v-if="copyEditing">
+                <textarea v-model="copyEditorContent" class="field-textarea workbench-code-editor mono" rows="16"></textarea>
+                <label v-if="selectedProjectCopy.kind === 'skill' && (selectedProjectCopy.projections?.length ?? 0) > 1" class="project-group-option">
+                  <input v-model="copyEditorSyncProjections" type="checkbox" />
+                  <span>保存时同步更新该 Skill 的全部客户端投影文件</span>
+                </label>
+                <label
+                  v-if="selectedProjectCopy.kind === 'agent' && (selectedProjectCopy.projections ?? []).some((p) => p.client === 'codex' && p.path.toLowerCase().endsWith('.toml'))"
+                  class="field-label"
+                >
+                  Codex TOML 投影
+                  <textarea v-model="copyEditorCodexContent" class="field-textarea workbench-code-editor mono" rows="6"></textarea>
+                </label>
+              </template>
+              <pre v-else class="code-block drawer-preview-block">{{ selectedProjectCopy.content || selectedProjectCopy.diff || 'No project content loaded.' }}</pre>
+            </template>
+
+            <template v-else-if="copyDrawerTab === 'diff'">
+              <div class="workbench-diff-viewer" role="region" aria-label="Unified Diff">
+                <div
+                  v-for="(line, idx) in selectedCopyDiffLines"
+                  :key="idx"
+                  class="diff-line"
+                  :class="`diff-${line.kind}`"
+                >{{ line.text || " " }}</div>
+                <div v-if="selectedCopyDiffLines.length === 0" class="empty-inline">与模板内容一致，无差异。</div>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="detail-list compact-detail-list">
+                <div><span>ownership</span><strong>{{ ownershipLabel(selectedCopyOwnership) }}</strong></div>
+                <div><span>status</span><strong>{{ copyBadgeInfo(selectedProjectCopy).label }} ({{ selectedProjectCopy.status }})</strong></div>
+                <div><span>path</span><strong class="mono">{{ selectedProjectCopy.path }}</strong></div>
+                <div><span>origin.templateId</span><strong>{{ selectedProjectCopy.origin?.templateId || 'project-only' }}</strong></div>
+                <div><span>origin.baseVersion</span><strong>{{ selectedProjectCopy.origin?.baseVersion || '-' }}</strong></div>
+                <div><span>origin.baseHash</span><strong class="mono">{{ selectedProjectCopy.origin?.baseHash || '-' }}</strong></div>
+                <div><span>localVersion</span><strong>{{ selectedProjectCopy.localVersion }}</strong></div>
+                <div><span>syncMode</span><strong>{{ selectedProjectCopy.syncMode }}</strong></div>
+              </div>
+              <pre v-if="selectedProjectCopy.sourcePaths?.length" class="code-block drawer-preview-block compact">{{ selectedProjectCopy.sourcePaths.join('\n') }}</pre>
+            </template>
+          </div>
+          <div class="drawer-footer workbench-drawer-footer">
+            <template v-if="copyEditing">
+              <button class="btn-secondary" type="button" :disabled="copyActionBusy" @click="copyEditing = false">取消</button>
+              <button class="btn-primary" type="button" :disabled="copyActionBusy" @click="saveProjectCopyEdits">{{ copyActionBusy ? "保存中..." : "保存修改到磁盘" }}</button>
+            </template>
+            <template v-else-if="selectedCopyOwnership === 'retired_template'">
+              <button class="btn-secondary" type="button" :disabled="copyActionBusy" @click="adoptSelectedProjectCopy">收编为项目专属</button>
+              <button class="btn-secondary danger" type="button" :disabled="copyActionBusy" @click="deleteSelectedProjectCopy">彻底清理文件</button>
+            </template>
+            <template v-else-if="selectedCopyOwnership === 'untracked'">
+              <button class="btn-secondary danger" type="button" :disabled="copyActionBusy" @click="deleteSelectedProjectCopy">删除文件</button>
+              <button class="btn-primary" type="button" :disabled="copyActionBusy" @click="adoptSelectedProjectCopy">收编为项目专属</button>
+            </template>
+            <template v-else-if="selectedCopyOwnership === 'project_owned'">
+              <button class="btn-secondary danger" type="button" :disabled="copyActionBusy" @click="deleteSelectedProjectCopy">删除</button>
+              <button class="btn-secondary" type="button" :disabled="copyActionBusy" @click="showPromotePanel = !showPromotePanel">升格为 Nexus 模板</button>
+              <button class="btn-primary" type="button" :disabled="copyActionBusy" @click="copyDrawerTab = 'content'; copyEditing = true">编辑配置</button>
+            </template>
+            <template v-else>
+              <button class="btn-secondary danger" type="button" :disabled="copyActionBusy" @click="deleteSelectedProjectCopy">移除</button>
+              <button class="btn-secondary" type="button" :disabled="copyActionBusy" @click="detachSelectedProjectCopy">解除关联</button>
+              <button v-if="selectedProjectCopy.status !== 'synced'" class="btn-primary" type="button" :disabled="copyActionBusy" @click="syncSelectedProjectCopy">同步模板</button>
+              <button v-else class="btn-secondary" type="button" :disabled="copyActionBusy" @click="copyDrawerTab = 'content'; copyEditing = true">编辑副本</button>
+            </template>
           </div>
         </template>
 
@@ -3458,14 +4486,45 @@ requires_openai_auth = true</pre>
               <div class="sync-summary-card"><div class="sync-summary-head">保留</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.preserved }}</div></div>
               <div class="sync-summary-card"><div class="sync-summary-head">跳过</div><div class="sync-summary-count">{{ projectTemplateSyncPreview.skipped }}</div></div>
             </div>
+            <div class="workbench-preset-bar">
+              <button class="btn-secondary" type="button" @click="selectSyncPreset('safe')">全选安全变更</button>
+              <button class="btn-secondary" type="button" @click="selectSyncPreset('delete_only')">仅选删除旧模板</button>
+              <button class="btn-secondary" type="button" @click="selectSyncPreset('updates_only')">仅选新增/更新</button>
+              <button class="btn-secondary" type="button" @click="selectSyncPreset('clear')">清空勾选</button>
+              <span class="muted">已勾选 {{ selectedSyncPaths.length }} 项</span>
+            </div>
             <div v-if="projectTemplateSyncPreview.files.length === 0" class="empty-inline">当前没有模板文件需要处理。</div>
             <div v-else class="template-sync-file-list">
               <article v-for="file in projectTemplateSyncPreview.files" :key="`${file.action}:${file.path}`" class="template-sync-file">
                 <div class="template-sync-file-head">
-                  <strong class="mono template-sync-file-path">{{ file.path }}</strong>
-                  <span class="chip" :class="`chip-${templateSyncActionTone(file.action)}`">{{ templateSyncActionLabel(file.action) }}</span>
+                  <label class="workbench-sync-check">
+                    <input
+                      v-if="isSyncFileSelectable(file)"
+                      type="checkbox"
+                      :checked="selectedSyncPaths.includes(file.path)"
+                      @change="toggleSyncPathSelection(file.path)"
+                    />
+                    <strong class="mono template-sync-file-path">{{ file.path }}</strong>
+                  </label>
+                  <div class="workbench-sync-row-badges">
+                    <button
+                      v-if="file.unifiedDiff"
+                      class="link-btn"
+                      type="button"
+                      @click="toggleSyncDiffExpand(file.path)"
+                    >{{ expandedSyncDiffPaths.includes(file.path) ? "收起 Diff" : "展开 Diff" }}</button>
+                    <span class="chip" :class="`chip-${templateSyncActionTone(file.action)}`">{{ templateSyncActionLabel(file.action) }}</span>
+                  </div>
                 </div>
                 <p>{{ file.reason }}</p>
+                <div v-if="file.unifiedDiff && expandedSyncDiffPaths.includes(file.path)" class="workbench-diff-viewer compact">
+                  <div
+                    v-for="(line, idx) in parseUnifiedDiffLines(file.unifiedDiff)"
+                    :key="idx"
+                    class="diff-line"
+                    :class="`diff-${line.kind}`"
+                  >{{ line.text || " " }}</div>
+                </div>
                 <small v-if="file.targetHash || file.templateHash" class="dim mono">
                   <span v-if="file.targetHash">project {{ file.targetHash.slice(0, 12) }}</span>
                   <span v-if="file.targetHash && file.templateHash"> · </span>
@@ -3477,7 +4536,7 @@ requires_openai_auth = true</pre>
           <div class="drawer-footer">
             <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="closeDrawer">取消</button>
             <button class="btn-secondary" type="button" :disabled="projectTemplateSyncing" @click="openProjectTemplateSyncPreview">刷新预览</button>
-            <button class="btn-primary" type="button" :disabled="projectTemplateSyncing" @click="applyCurrentProjectTemplateSync">{{ projectTemplateSyncing ? "正在应用..." : "确认应用预览" }}</button>
+            <button class="btn-primary" type="button" :disabled="projectTemplateSyncing" @click="applyCurrentProjectTemplateSync">{{ projectTemplateSyncing ? "正在应用..." : (selectedSyncPaths.length > 0 ? `应用所选 ${selectedSyncPaths.length} 项` : "确认应用预览") }}</button>
           </div>
         </template>
 

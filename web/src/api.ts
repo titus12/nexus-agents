@@ -35,7 +35,14 @@ import type {
   ModelRouteResolution,
   Project,
   ProjectCopy,
+  ProjectCopyBatchDeleteResult,
+  ProjectCopyCreateInput,
+  ProjectCopyDeleteResult,
   ProjectCopyKind,
+  ProjectCopyMutationResult,
+  ProjectCopyPromoteInput,
+  ProjectCopyPromoteResult,
+  ProjectCopyUpdateInput,
   ProjectGroup,
   ProjectGroupInput,
   ProjectInput,
@@ -45,6 +52,7 @@ import type {
   ProjectTemplateSyncResult,
   ProjectTemplateReverseSyncApplyResult,
   ProjectTemplateReverseSyncPreview,
+  TemplateFleetPushResult,
   TemplateInput,
   TemplateInitializationInput,
   TemplateInitializationPreview,
@@ -371,10 +379,15 @@ export function previewProjectTemplateSync(projectId: string): Promise<ProjectTe
   return fetchJSON<ProjectTemplateSyncPreview>(`/api/projects/${encodeURIComponent(projectId)}/template-sync/preview`);
 }
 
-export function applyProjectTemplateSync(projectId: string, planId: string): Promise<ProjectTemplateSyncApplyResult> {
+export function applyProjectTemplateSync(
+  projectId: string,
+  planId: string,
+  paths?: string[],
+): Promise<ProjectTemplateSyncApplyResult> {
+  const payload = paths && paths.length > 0 ? { planId, paths } : { planId };
   return fetchJSON<ProjectTemplateSyncApplyResult>(`/api/projects/${encodeURIComponent(projectId)}/template-sync/apply`, {
     method: "POST",
-    body: JSON.stringify({ planId }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -410,6 +423,89 @@ export function addProjectCopyFromTemplate(projectId: string, kind: ProjectCopyK
     method: "POST",
     body: JSON.stringify({ kind, templateId }),
   });
+}
+
+export function createProjectCopy(projectId: string, input: ProjectCopyCreateInput): Promise<ProjectCopyMutationResult> {
+  return fetchJSON<ProjectCopyMutationResult>(`/api/projects/${encodeURIComponent(projectId)}/config`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateProjectCopy(
+  projectId: string,
+  copyId: string,
+  input: ProjectCopyUpdateInput,
+): Promise<ProjectCopyMutationResult> {
+  return fetchJSON<ProjectCopyMutationResult>(
+    `/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function deleteProjectCopy(projectId: string, copyId: string): Promise<ProjectCopyDeleteResult> {
+  return fetchJSON<ProjectCopyDeleteResult>(
+    `/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function batchDeleteProjectCopies(projectId: string, copyIds: string[]): Promise<ProjectCopyBatchDeleteResult> {
+  return fetchJSON<ProjectCopyBatchDeleteResult>(`/api/projects/${encodeURIComponent(projectId)}/config/batch-delete`, {
+    method: "POST",
+    body: JSON.stringify({ copyIds }),
+  });
+}
+
+export function adoptProjectCopy(projectId: string, copyId: string): Promise<ProjectCopyMutationResult> {
+  return fetchJSON<ProjectCopyMutationResult>(
+    `/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}/adopt`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export function alignProjectCopyProjections(projectId: string, copyId: string): Promise<ProjectCopyMutationResult> {
+  return fetchJSON<ProjectCopyMutationResult>(
+    `/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}/align-projections`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export function promoteProjectCopy(
+  projectId: string,
+  copyId: string,
+  input: ProjectCopyPromoteInput = {},
+): Promise<ProjectCopyPromoteResult> {
+  return fetchJSON<ProjectCopyPromoteResult>(
+    `/api/projects/${encodeURIComponent(projectId)}/config/${encodeURIComponent(copyId)}/promote`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function pushTemplateToProjects(
+  kind: TemplateKind,
+  templateId: string,
+  projectIds: string[],
+): Promise<TemplateFleetPushResult> {
+  return fetchJSON<TemplateFleetPushResult>(
+    `/api/templates/${kind}/${encodeURIComponent(templateId)}/push`,
+    {
+      method: "POST",
+      body: JSON.stringify({ projectIds }),
+    },
+  );
 }
 
 export function fetchTemplates(kind: TemplateKind): Promise<TemplateItem[]> {

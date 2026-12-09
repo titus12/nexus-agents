@@ -22,6 +22,7 @@ type ProjectTemplateSyncFile struct {
 	Reason       string `json:"reason"`
 	TemplateHash string `json:"templateHash,omitempty"`
 	TargetHash   string `json:"targetHash,omitempty"`
+	UnifiedDiff  string `json:"unifiedDiff,omitempty"`
 }
 
 type ProjectTemplateSyncPreview struct {
@@ -207,6 +208,7 @@ func buildProjectTemplateSyncPlan(
 				Action:       "create",
 				Reason:       "The template file is new in the project.",
 				TemplateHash: templateHash,
+				UnifiedDiff:  computeUnifiedDiff("/dev/null", "nexus/"+relative, "", string(templateData)),
 			})
 			plan.nextManifest[relative] = templateHash
 			continue
@@ -220,25 +222,26 @@ func buildProjectTemplateSyncPlan(
 		if !historyNeeded {
 			existedInPreviousTemplates = false
 		}
+		fileDiff := computeUnifiedDiff("project/"+relative, "nexus/"+relative, string(targetData), string(templateData))
 		switch {
 		case targetHash == templateHash:
 			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "unchanged", Reason: "Project content already matches the current Nexus template.", TemplateHash: templateHash, TargetHash: targetHash})
 			plan.nextManifest[relative] = templateHash
 		case managed && targetHash == managedHash:
-			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "update", Reason: "The Nexus template changed and the project copy has no local edits.", TemplateHash: templateHash, TargetHash: targetHash})
+			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "update", Reason: "The Nexus template changed and the project copy has no local edits.", TemplateHash: templateHash, TargetHash: targetHash, UnifiedDiff: fileDiff})
 			plan.nextManifest[relative] = templateHash
 		case !managed && existedInPreviousTemplates && targetHash == previousHash:
-			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "update", Reason: "This project copy exactly matches the previous Nexus template.", TemplateHash: templateHash, TargetHash: targetHash})
+			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "update", Reason: "This project copy exactly matches the previous Nexus template.", TemplateHash: templateHash, TargetHash: targetHash, UnifiedDiff: fileDiff})
 			plan.nextManifest[relative] = templateHash
 		case managed || existedInPreviousTemplates:
 			baselineHash := managedHash
 			if !managed {
 				baselineHash = previousHash
 			}
-			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "preserve_modified", Reason: "The project copy differs from both the current template and its last known Nexus version; review it manually.", TemplateHash: templateHash, TargetHash: targetHash})
+			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "preserve_modified", Reason: "The project copy differs from both the current template and its last known Nexus version; review it manually.", TemplateHash: templateHash, TargetHash: targetHash, UnifiedDiff: fileDiff})
 			plan.nextManifest[relative] = baselineHash
 		default:
-			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "preserve_unmanaged", Reason: "This path exists in the project but has no matching Nexus ownership record.", TemplateHash: templateHash, TargetHash: targetHash})
+			plan.addFile(ProjectTemplateSyncFile{Path: relative, Action: "preserve_unmanaged", Reason: "This path exists in the project but has no matching Nexus ownership record.", TemplateHash: templateHash, TargetHash: targetHash, UnifiedDiff: fileDiff})
 		}
 	}
 
@@ -364,6 +367,10 @@ func (plan *ProjectTemplateSyncPlan) addFile(file ProjectTemplateSyncFile) {
 }
 
 func (s *Store) ApplyProjectTemplateSync(plan ProjectTemplateSyncPlan) (ProjectTemplateSyncApplyResult, bool, error) {
+	return s.ApplyProjectTemplateSyncSelected(plan, nil)
+}
+
+func (s *Store) ApplyProjectTemplateSyncSelected(plan ProjectTemplateSyncPlan, selectedPaths []string) (ProjectTemplateSyncApplyResult, bool, error) {
 	fresh, ok, err := s.PreviewProjectTemplateSync(plan.ProjectID)
 	if err != nil || !ok {
 		return ProjectTemplateSyncApplyResult{}, ok, err
@@ -372,9 +379,38 @@ func (s *Store) ApplyProjectTemplateSync(plan ProjectTemplateSyncPlan) (ProjectT
 		return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("template sync preview is stale; review a new preview before applying")
 	}
 
+	selective := len(selectedPaths) > 0
+	selectedSet := make(map[string]bool, len(selectedPaths))
+	for _, p := range selectedPaths {
+		if normalized := normalizeProjectRelativePath(p); normalized != "" {
+			selectedSet[normalized] = true
+		}
+	}
+
+	previousManifest := projectTemplateSyncFiles(fresh.projectRoot)
+	effectiveManifest := cloneTemplateSyncFileHashes(fresh.nextManifest)
+	if selective {
+		effectiveManifest = cloneTemplateSyncFileHashes(previousManifest)
+		if effectiveManifest == nil {
+			effectiveManifest = map[string]string{}
+		}
+		// Keep unchanged current-template matches adopted in manifest.
+		for _, f := range fresh.Files {
+			if f.Action == "unchanged" && f.Path != ".gitignore" && f.TemplateHash != "" {
+				effectiveManifest[f.Path] = f.TemplateHash
+			}
+		}
+	}
+
+	appliedCreated, appliedUpdated, appliedDeleted, appliedUnchanged, appliedPreserved, appliedSkipped := 0, 0, 0, 0, 0, 0
 	for _, file := range fresh.Files {
+		isSelected := !selective || selectedSet[normalizeProjectRelativePath(file.Path)]
 		switch file.Action {
 		case "create", "update":
+			if !isSelected {
+				appliedSkipped++
+				continue
+			}
 			if file.Path == ".gitignore" {
 				continue
 			}
@@ -414,7 +450,17 @@ func (s *Store) ApplyProjectTemplateSync(plan ProjectTemplateSyncPlan) (ProjectT
 			if err := os.WriteFile(destination, data, 0o644); err != nil {
 				return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("write template %s: %w", file.Path, err)
 			}
+			effectiveManifest[file.Path] = file.TemplateHash
+			if file.Action == "create" {
+				appliedCreated++
+			} else {
+				appliedUpdated++
+			}
 		case "delete":
+			if !isSelected {
+				appliedSkipped++
+				continue
+			}
 			destination, err := safeProjectDestination(fresh.projectRoot, filepath.FromSlash(file.Path))
 			if err != nil {
 				return ProjectTemplateSyncApplyResult{}, true, err
@@ -436,15 +482,71 @@ func (s *Store) ApplyProjectTemplateSync(plan ProjectTemplateSyncPlan) (ProjectT
 			if err := os.Remove(destination); err != nil {
 				return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("remove retired template %s: %w", file.Path, err)
 			}
+			cleanupEmptyHarnessDirs(fresh.projectRoot, []string{filepath.Dir(destination)})
+			delete(effectiveManifest, file.Path)
+			appliedDeleted++
+		case "unchanged":
+			appliedUnchanged++
+		case "preserve_modified", "preserve_unmanaged":
+			if selective && isSelected && file.TemplateHash != "" {
+				// Explicit user opt-in to overwrite a modified/unmanaged file with the Nexus template.
+				source := filepath.Join(fresh.templateRoot, filepath.FromSlash(file.Path))
+				destination, err := safeProjectDestination(fresh.projectRoot, filepath.FromSlash(file.Path))
+				if err != nil {
+					return ProjectTemplateSyncApplyResult{}, true, err
+				}
+				unsafe, err := projectDestinationContainsSymlink(fresh.projectRoot, destination)
+				if err != nil || unsafe {
+					if err == nil {
+						err = fmt.Errorf("project path %s now contains a symbolic link", file.Path)
+					}
+					return ProjectTemplateSyncApplyResult{}, true, err
+				}
+				data, err := os.ReadFile(source)
+				if err != nil {
+					return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("read template %s: %w", file.Path, err)
+				}
+				if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+					return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("create template destination: %w", err)
+				}
+				if err := os.WriteFile(destination, data, 0o644); err != nil {
+					return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("write template %s: %w", file.Path, err)
+				}
+				effectiveManifest[file.Path] = file.TemplateHash
+				appliedUpdated++
+			} else if selective && isSelected && file.TemplateHash == "" {
+				// Explicit user opt-in to remove a retired modified template.
+				destination, err := safeProjectDestination(fresh.projectRoot, filepath.FromSlash(file.Path))
+				if err != nil {
+					return ProjectTemplateSyncApplyResult{}, true, err
+				}
+				unsafe, err := projectDestinationContainsSymlink(fresh.projectRoot, destination)
+				if err != nil || unsafe {
+					if err == nil {
+						err = fmt.Errorf("project path %s now contains a symbolic link", file.Path)
+					}
+					return ProjectTemplateSyncApplyResult{}, true, err
+				}
+				if err := os.Remove(destination); err != nil && !os.IsNotExist(err) {
+					return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("remove retired template %s: %w", file.Path, err)
+				}
+				cleanupEmptyHarnessDirs(fresh.projectRoot, []string{filepath.Dir(destination)})
+				delete(effectiveManifest, file.Path)
+				appliedDeleted++
+			} else {
+				appliedPreserved++
+			}
+		default:
+			appliedSkipped++
 		}
 	}
 
-	applyGitignore := true
+	applyGitignore := !selective || selectedSet[".gitignore"]
 	for _, file := range fresh.Files {
 		if file.Path != ".gitignore" {
 			continue
 		}
-		if file.Action == "preserve_unmanaged" {
+		if file.Action == "preserve_unmanaged" || !applyGitignore {
 			applyGitignore = false
 			continue
 		}
@@ -474,7 +576,7 @@ func (s *Store) ApplyProjectTemplateSync(plan ProjectTemplateSyncPlan) (ProjectT
 		}
 	}
 	syncedAt := time.Now().UTC().Format(time.RFC3339)
-	if err := persistProjectTemplateSyncFiles(fresh.project, fresh.nextManifest, fresh.TemplateRevision, syncedAt); err != nil {
+	if err := persistProjectTemplateSyncFiles(fresh.project, effectiveManifest, fresh.TemplateRevision, syncedAt); err != nil {
 		return ProjectTemplateSyncApplyResult{}, true, fmt.Errorf("persist template sync manifest: %w", err)
 	}
 	rescanned, copies, ok, err := s.RescanProject(fresh.project.ID)
@@ -487,12 +589,12 @@ func (s *Store) ApplyProjectTemplateSync(plan ProjectTemplateSyncPlan) (ProjectT
 	return ProjectTemplateSyncApplyResult{
 		Project:          rescanned,
 		Copies:           copies,
-		Created:          fresh.Created,
-		Updated:          fresh.Updated,
-		Deleted:          fresh.Deleted,
-		Unchanged:        fresh.Unchanged,
-		Preserved:        fresh.Preserved,
-		Skipped:          fresh.Skipped,
+		Created:          appliedCreated,
+		Updated:          appliedUpdated,
+		Deleted:          appliedDeleted,
+		Unchanged:        appliedUnchanged,
+		Preserved:        appliedPreserved,
+		Skipped:          appliedSkipped,
 		TemplateRevision: fresh.TemplateRevision,
 		SyncedAt:         syncedAt,
 	}, true, nil

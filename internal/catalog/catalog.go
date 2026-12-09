@@ -52,12 +52,14 @@ type TemplateItem struct {
 }
 
 type TemplateInput struct {
-	Name    string   `json:"name"`
-	Slug    string   `json:"slug"`
-	Summary string   `json:"summary"`
-	Entry   string   `json:"entry"`
-	Files   []string `json:"files"`
-	Status  string   `json:"status"`
+	Name            string   `json:"name"`
+	Slug            string   `json:"slug"`
+	Summary         string   `json:"summary"`
+	Entry           string   `json:"entry"`
+	Files           []string `json:"files"`
+	Status          string   `json:"status"`
+	Content         string   `json:"content,omitempty"`
+	CodexProjection string   `json:"codexProjection,omitempty"`
 }
 
 type Project struct {
@@ -121,18 +123,39 @@ type ConfigSummary struct {
 	Workflows int `json:"-"`
 }
 
+type ProjectCopyProjection struct {
+	Client  string `json:"client"`
+	Path    string `json:"path"`
+	Hash    string `json:"hash,omitempty"`
+	Status  string `json:"status"`
+	Content string `json:"content,omitempty"`
+}
+
+type ProjectCopyIssue struct {
+	Severity string `json:"severity"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+}
+
 type ProjectCopy struct {
-	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
-	Name         string   `json:"name"`
-	Origin       *Origin  `json:"origin"`
-	LocalVersion int      `json:"localVersion"`
-	SyncMode     string   `json:"syncMode"`
-	Status       string   `json:"status"`
-	Path         string   `json:"path"`
-	Diff         string   `json:"diff"`
-	Content      string   `json:"content,omitempty"`
-	SourcePaths  []string `json:"sourcePaths,omitempty"`
+	ID              string                  `json:"id"`
+	Kind            string                  `json:"kind"`
+	Name            string                  `json:"name"`
+	Origin          *Origin                 `json:"origin"`
+	LocalVersion    int                     `json:"localVersion"`
+	SyncMode        string                  `json:"syncMode"`
+	Status          string                  `json:"status"`
+	Ownership       string                  `json:"ownership,omitempty"`
+	Summary         string                  `json:"summary,omitempty"`
+	Path            string                  `json:"path"`
+	Diff            string                  `json:"diff"`
+	UnifiedDiff     string                  `json:"unifiedDiff,omitempty"`
+	Content         string                  `json:"content,omitempty"`
+	TemplateContent string                  `json:"templateContent,omitempty"`
+	RetiredReason   string                  `json:"retiredReason,omitempty"`
+	SourcePaths     []string                `json:"sourcePaths,omitempty"`
+	Projections     []ProjectCopyProjection `json:"projections,omitempty"`
+	Issues          []ProjectCopyIssue      `json:"issues,omitempty"`
 }
 
 type Origin struct {
@@ -550,15 +573,35 @@ func (s *Store) SyncProjectCopy(projectID string, copyID string) (ProjectCopy, b
 			if err := s.writeTemplateToProjectCopyLocked(project, copies[index], true); err != nil {
 				return ProjectCopy{}, true, err
 			}
+			template, hasTemplate := s.templateForProjectCopyLocked(copies[index])
 			copies[index].Status = "synced"
+			copies[index].Ownership = OwnershipNexusManaged
 			copies[index].LocalVersion++
-			if copies[index].Origin != nil {
-				if template, ok := s.templateForProjectCopyLocked(copies[index]); ok {
-					copies[index].Origin.BaseVersion = template.Version
-					copies[index].Origin.BaseHash = templateContentHash(template)
+			if copies[index].Origin != nil && hasTemplate {
+				copies[index].Origin.BaseVersion = template.Version
+				copies[index].Origin.BaseHash = templateContentHash(template)
+				if content, err := templatePrimaryContent(template); err == nil {
+					copies[index].Content = string(content)
+					copies[index].TemplateContent = string(content)
 				}
 			}
+			copies[index].UnifiedDiff = ""
+			copies[index].RetiredReason = ""
 			copies[index].Diff = "Project file written from Template Library."
+			if projectRoot := projectLocalRoot(project); projectRoot != "" {
+				relPaths := projectCopyRelativePaths(project, copies[index])
+				_ = removeProjectOwnedPaths(project, relPaths)
+				if hasTemplate {
+					if writes, err := projectTemplateWrites(copies[index], template); err == nil {
+						updates := make(map[string]string, len(writes))
+						for _, w := range writes {
+							updates[filepath.ToSlash(w.relativePath)] = hashTemplateSyncContent(w.data)
+						}
+						_ = upsertProjectTemplateSyncHashes(project, updates)
+					}
+				}
+				copies[index].Issues = lintProjectCopy(projectRoot, copies[index])
+			}
 			s.data.ProjectConfigSets[projectID] = copies
 			s.updateProjectSummaryLocked(projectID)
 			return cloneProjectCopy(copies[index]), true, nil
@@ -1079,13 +1122,26 @@ func (s *Store) DetachProjectCopy(projectID string, copyID string) (ProjectCopy,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	project, hasProject := s.projectByIDLocked(projectID)
 	copies := s.data.ProjectConfigSets[projectID]
 	for index := range copies {
 		if copies[index].ID == copyID {
+			relPaths := projectCopyRelativePaths(project, copies[index])
+			if hasProject && projectLocalRoot(project) != "" && len(relPaths) > 0 {
+				_ = addProjectOwnedPaths(project, relPaths)
+				_ = removeProjectTemplateSyncPaths(project, relPaths)
+			}
 			copies[index].Origin = nil
 			copies[index].Status = "detached"
+			copies[index].Ownership = OwnershipProjectOwned
+			copies[index].RetiredReason = ""
+			copies[index].TemplateContent = ""
+			copies[index].UnifiedDiff = ""
 			copies[index].LocalVersion++
 			copies[index].Diff = "Template origin detached. This project copy is now project-only."
+			if hasProject && projectLocalRoot(project) != "" {
+				copies[index].Issues = lintProjectCopy(projectLocalRoot(project), copies[index])
+			}
 			s.data.ProjectConfigSets[projectID] = copies
 			return cloneProjectCopy(copies[index]), true
 		}
@@ -1177,6 +1233,16 @@ func (s *Store) UpdateTemplate(kind string, templateID string, input TemplateInp
 			}
 			if input.Status != "" {
 				item.Status = input.Status
+			}
+			if input.Content != "" {
+				item.Content = input.Content
+				_ = writeTemplateContentToDisk(*item, input.Content, input.CodexProjection)
+			}
+			if input.CodexProjection != "" {
+				item.CodexProjection = input.CodexProjection
+				if input.Content == "" {
+					_ = writeTemplateContentToDisk(*item, "", input.CodexProjection)
+				}
 			}
 			item.Version++
 			item.UpdatedAt = nowStamp()
@@ -2390,6 +2456,8 @@ func cloneProjectCopy(copy ProjectCopy) ProjectCopy {
 		copy.Origin = &origin
 	}
 	copy.SourcePaths = append([]string(nil), copy.SourcePaths...)
+	copy.Projections = append([]ProjectCopyProjection(nil), copy.Projections...)
+	copy.Issues = append([]ProjectCopyIssue(nil), copy.Issues...)
 	return copy
 }
 
