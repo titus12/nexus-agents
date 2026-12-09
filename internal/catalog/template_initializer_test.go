@@ -621,3 +621,27 @@ func TestTemplateInitializationNoLegacyKB(t *testing.T) {
 		})
 	}
 }
+
+func TestIncludeTemplateInitializationPathFiltersProjectTypeOpenCodeCommands(t *testing.T) {
+	cases := []struct {
+		path        string
+		projectType string
+		want        bool
+	}{
+		{".opencode/commands/wf-dotnet-bugfix.md", TemplateProjectTypeDotNet, true},
+		{".opencode/commands/wf-dotnet-bugfix.md", TemplateProjectTypeUnity, false},
+		{".opencode/commands/wf-dotnet-feature.md", TemplateProjectTypeGo, false},
+		{".opencode/commands/wf-dotnet-review.md", TemplateProjectTypeGeneral, false},
+		{".opencode/commands/wf-unity-bugfix.md", TemplateProjectTypeUnity, true},
+		{".opencode/commands/wf-unity-bugfix.md", TemplateProjectTypeDotNet, false},
+		{".opencode/commands/wf-go-review.md", TemplateProjectTypeGo, true},
+		{".opencode/commands/wf-go-review.md", TemplateProjectTypeUnity, false},
+		{".opencode/commands/wf-research.md", TemplateProjectTypeUnity, true},
+		{".opencode/commands/wf-research.md", TemplateProjectTypeGeneral, true},
+	}
+	for _, tc := range cases {
+		if got := includeTemplateInitializationPath(tc.path, tc.projectType); got != tc.want {
+			t.Errorf("includeTemplateInitializationPath(%q, %q) = %v, want %v", tc.path, tc.projectType, got, tc.want)
+		}
+	}
+}

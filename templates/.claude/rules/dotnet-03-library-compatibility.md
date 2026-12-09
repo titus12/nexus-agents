@@ -2,8 +2,11 @@
 
 Before changing a public class-library contract, identify:
 
-- public API surface and consumer call sites;
-- nullable annotations and null/empty behavior;
+- public API surface and consumer call sites (never add an optional parameter
+  to an existing public method — that changes the IL signature and breaks
+  binary compatibility with `MissingMethodException`; add a new overload instead);
+- nullable annotations and null/empty behavior (tightening an input `T? -> T`
+  or loosening an output `T -> T?` can break NRT-enabled consumers at compile time);
 - exception types and message/diagnostic contracts where relied upon;
 - package and assembly versioning implications;
 - serialization, configuration, or DI registration compatibility.

@@ -185,6 +185,7 @@ func TestRepositoryUserSkillsIncludeDocumentWorkflowSkills(t *testing.T) {
 	wanted := map[string]bool{
 		"requirements-doc":      false,
 		"implementation-doc":    false,
+		"implementation-exec":   false,
 		"implementation-review": false,
 		"multica-project-bind":  false,
 	}

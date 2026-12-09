@@ -42,5 +42,8 @@ dotnet test <solution-or-project> --no-build
 ```
 
 Use a test filter only when it targets the changed behavior and does not hide
-related failures. Report commands that actually ran, their exit status, and any
-unverified path.
+related failures. When the repository configures Roslyn analyzers, `dotnet format`,
+or `slopwatch` (for example in `.config/dotnet-tools.json` or `.slopwatch/`),
+run them against the changed scope and treat newly introduced warnings or slop as
+blocking; do not weaken `<NoWarn>` or `<TreatWarningsAsErrors>` to pass. Report
+commands that actually ran, their exit status, and any unverified path.

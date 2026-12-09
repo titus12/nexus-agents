@@ -158,7 +158,7 @@ func (m *Migrator) Migrate(ctx context.Context, project ProjectRef) (MigrateResu
 		return result, nil
 	}
 
-	input := catalog.TemplateInitializationInput{TargetPath: project.Root, ProjectType: detectProjectType(project.Root)}
+	input := catalog.TemplateInitializationInput{TargetPath: project.Root, ProjectType: resolveProjectType(project)}
 	preview, err := m.opts.PreviewInit(input)
 	if err != nil {
 		return fail(MigrateStep{ID: "snapshot", Name: "项目快照", Status: "failed", Detail: boundedText(err.Error(), 300)}, err)
@@ -283,11 +283,20 @@ func (m *Migrator) readHead(ctx context.Context, root string) string {
 	return strings.TrimSpace(string(output))
 }
 
+func resolveProjectType(project ProjectRef) string {
+	switch projectType := strings.ToLower(strings.TrimSpace(project.ProjectType)); projectType {
+	case catalog.TemplateProjectTypeGo, catalog.TemplateProjectTypeUnity, catalog.TemplateProjectTypeDotNet:
+		return projectType
+	default:
+		return detectProjectType(project.Root)
+	}
+}
+
 func detectProjectType(root string) string {
 	if fileExists(filepath.Join(root, "go.mod")) {
 		return catalog.TemplateProjectTypeGo
 	}
-	if fileExists(filepath.Join(root, "ProjectSettings")) && fileExists(filepath.Join(root, "Assets")) {
+	if directoryExists(filepath.Join(root, "ProjectSettings")) && directoryExists(filepath.Join(root, "Assets")) {
 		return catalog.TemplateProjectTypeUnity
 	}
 	if matches, _ := filepath.Glob(filepath.Join(root, "*.csproj")); len(matches) > 0 {

@@ -918,11 +918,13 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "migration is not configured", http.StatusServiceUnavailable)
 			return
 		}
+		project, _ := s.store.ProjectByID(projectID)
+		projectRef := migration.ProjectRef{ID: projectID, Root: projectRoot, ProjectType: project.ProjectType}
 		if len(parts) == 3 && parts[2] == "preflight" {
 			if !allowMethods(w, r, http.MethodGet) {
 				return
 			}
-			report := s.migrator.Preflight(r.Context(), migration.ProjectRef{ID: projectID, Root: projectRoot})
+			report := s.migrator.Preflight(r.Context(), projectRef)
 			writeJSON(w, http.StatusOK, report)
 			return
 		}
@@ -930,7 +932,7 @@ func (s *Server) handleProjectPath(w http.ResponseWriter, r *http.Request) {
 			if !allowMethods(w, r, http.MethodPost) {
 				return
 			}
-			result, err := s.migrator.Migrate(r.Context(), migration.ProjectRef{ID: projectID, Root: projectRoot})
+			result, err := s.migrator.Migrate(r.Context(), projectRef)
 			if err != nil {
 				status := http.StatusInternalServerError
 				if errors.Is(err, migration.ErrMigrationRunning) || errors.Is(err, migration.ErrPreflightFailed) {

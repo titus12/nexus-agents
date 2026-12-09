@@ -769,3 +769,90 @@ func TestGraphBuildFailureKeepsOutputTail(t *testing.T) {
 		t.Fatalf("error = %q, must not report the first output line", err)
 	}
 }
+
+func TestDetectProjectTypeRecognizesUnityDirectoryWithCsproj(t *testing.T) {
+	t.Run("unity-with-generated-csproj", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "Assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "ProjectSettings"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeMigrationFile(t, root, "Assembly-CSharp.csproj", "<Project />\n")
+		if got := detectProjectType(root); got != catalog.TemplateProjectTypeUnity {
+			t.Fatalf("detectProjectType(unity+csproj) = %q, want %q", got, catalog.TemplateProjectTypeUnity)
+		}
+	})
+
+	t.Run("dotnet-without-unity-dirs", func(t *testing.T) {
+		root := t.TempDir()
+		writeMigrationFile(t, root, "App.csproj", "<Project />\n")
+		if got := detectProjectType(root); got != catalog.TemplateProjectTypeDotNet {
+			t.Fatalf("detectProjectType(dotnet) = %q, want %q", got, catalog.TemplateProjectTypeDotNet)
+		}
+	})
+
+	t.Run("go-module", func(t *testing.T) {
+		root := t.TempDir()
+		writeMigrationFile(t, root, "go.mod", "module example.com/app\n")
+		if got := detectProjectType(root); got != catalog.TemplateProjectTypeGo {
+			t.Fatalf("detectProjectType(go) = %q, want %q", got, catalog.TemplateProjectTypeGo)
+		}
+	})
+
+	t.Run("general-fallback", func(t *testing.T) {
+		if got := detectProjectType(t.TempDir()); got != catalog.TemplateProjectTypeGeneral {
+			t.Fatalf("detectProjectType(empty) = %q, want %q", got, catalog.TemplateProjectTypeGeneral)
+		}
+	})
+
+	t.Run("resolve-prefers-explicit-registered-type", func(t *testing.T) {
+		root := t.TempDir()
+		writeMigrationFile(t, root, "App.csproj", "<Project />\n")
+		if got := resolveProjectType(ProjectRef{Root: root, ProjectType: catalog.TemplateProjectTypeUnity}); got != catalog.TemplateProjectTypeUnity {
+			t.Fatalf("resolveProjectType(explicit unity) = %q, want %q", got, catalog.TemplateProjectTypeUnity)
+		}
+		if got := resolveProjectType(ProjectRef{Root: root, ProjectType: catalog.TemplateProjectTypeGeneral}); got != catalog.TemplateProjectTypeDotNet {
+			t.Fatalf("resolveProjectType(general fallback) = %q, want %q", got, catalog.TemplateProjectTypeDotNet)
+		}
+		if got := resolveProjectType(ProjectRef{Root: root}); got != catalog.TemplateProjectTypeDotNet {
+			t.Fatalf("resolveProjectType(empty fallback) = %q, want %q", got, catalog.TemplateProjectTypeDotNet)
+		}
+	})
+}
+
+func TestMigrateUnityProjectWithCsprojWritesUnityRulesAndGraphifyIgnore(t *testing.T) {
+	root := initMigrationProject(t)
+	writeMigrationFile(t, root, "Assets/Scripts/App.cs", "public class App {}\n")
+	writeMigrationFile(t, root, "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.0f1\n")
+	writeMigrationFile(t, root, "Assembly-CSharp.csproj", "<Project />\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-m", "unity base")
+
+	migrator := newTestMigrator(t, newFakeRunner(), t.TempDir(), nil)
+	if _, err := migrator.Migrate(context.Background(), ProjectRef{ID: "unity-csproj", Root: root}); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+
+	for _, wantPresent := range []string{
+		".claude/rules/coding.md",
+		".claude/rules/unity-coding.md",
+		".claude/rules/unity-01-project-model.md",
+		".graphifyignore",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(wantPresent))); err != nil {
+			t.Fatalf("expected Unity migration output %s, err=%v", wantPresent, err)
+		}
+	}
+	for _, wantAbsent := range []string{
+		".claude/rules/dotnet-coding.md",
+		".claude/rules/dotnet-01-project-model.md",
+		".claude/rules/dotnet-02-runtime-safety.md",
+		".claude/rules/dotnet-03-library-compatibility.md",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(wantAbsent))); !os.IsNotExist(err) {
+			t.Fatalf("Unity migration must not write .NET rule %s, err=%v", wantAbsent, err)
+		}
+	}
+}

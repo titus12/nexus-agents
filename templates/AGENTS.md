@@ -50,6 +50,27 @@ Read the authoritative source instead of copying its content into this file.
   `.opencode/commands/` and `.opencode/agents/`.
 - Invoke skills via Opencode's `skill` tool by name (e.g.
   `nexus-knowledge-retrieval`), not the `$name` Codex trigger.
+
+## Token-optimized command output (RTK)
+
+When RTK (`rtk`) is installed, use it to keep large command output out of the
+context window. Claude Code rewrites commands through its `PreToolUse: Bash`
+hook; Opencode runs PowerShell without that hook, so there the `rtk` call must
+be explicit.
+
+- Skim a large file with `rtk read -l aggressive <file>` (about 90% smaller) or
+  cap it with `rtk read -m <lines> <file>`. Plain `rtk read` prints the file
+  unchanged and saves nothing.
+- Search with `rtk rg -n <pattern> <path>` for ripgrep features (`-t cs`,
+  `--glob "*.go"`); `-n` keeps line numbers so the next step can target them.
+  Plain `rtk grep` proxies to the system GNU grep, so those flags fail there.
+  Both trim the output before it reaches the context.
+- Use RTK to scan, then read only the needed lines with the built-in read tool
+  (`offset`/`limit`). Do not dump whole files with `Get-Content` or
+  `python -c "print(open(...).read())"`.
+- RTK keeps filtered full output on disk (`tee`), so a trimmed result can be
+  revisited without rerunning the command.
+
 ## Template synchronization
 
 - When changing an AI configuration file in a project, first check whether Nexus `templates/` contains a file with the same relative path and name.

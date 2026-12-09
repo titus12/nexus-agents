@@ -1672,9 +1672,9 @@ func btdRuleTemplates() []TemplateItem {
 		},
 		{
 			id:        "go-coding",
-			summary:   "Go 编码与测试规范，覆盖代码质量、错误处理、Go 注释与日志、并发、性能、生成文件和 Go 测试技术。",
-			content:   "先找现有实现；错误带上下文且不得忽略；goroutine 必须有退出路径；热路径关注分配与循环；测试用表驱动并只验证真实运行过的命令。",
-			updatedAt: "2026-11-07 12:00",
+			summary:   "Go 编码与测试规范，覆盖代码质量、高危暗坑、错误处理、Go 注释与日志、并发安全、性能、生成文件和 Go 测试验证。",
+			content:   "先找现有实现；错误带上下文且禁 typed-nil/裸 nolint；防 slice 别名与热循环 time.After；goroutine 必有退出路径；测试用表驱动并按需跑 -race/golangci-lint。",
+			updatedAt: "2026-12-09 18:00",
 		},
 		{
 			id:        "coding",
@@ -1720,15 +1720,15 @@ func btdRuleTemplates() []TemplateItem {
 		},
 		{
 			id:        "unity-coding",
-			summary:   "Unity C# XML documentation and logging rule layered on the shared coding rule.",
-			content:   "Single-line summary XML docs; note main-thread and lifecycle constraints; no per-frame logs above Debug.",
-			updatedAt: "2026-11-13 12:00",
+			summary:   "Unity C# runtime/memory guardrails, XML documentation, and logging rule layered on the shared coding rule.",
+			content:   "Keep Unity APIs on main thread; use == null for UnityEngine.Object; avoid hot-path allocations/closures; respect IL2CPP/AOT; single-line XML docs and no per-frame logs above Debug.",
+			updatedAt: "2026-12-09 18:00",
 		},
 		{
 			id:        "dotnet-coding",
-			summary:   ".NET XML documentation and structured logging rule layered on the shared coding rule.",
-			content:   "Single-line summary XML docs; ILogger message templates; pass exceptions as arguments; guard hot-path logging.",
-			updatedAt: "2026-11-13 12:00",
+			summary:   ".NET coding, type safety, async/error, XML documentation, structured logging, and testing rule layered on the shared coding rule.",
+			content:   "Sealed by default; disciplined NRT and readonly struct; no blocking async or empty catch; hot-path allocation & EF Core guardrails; TimeProvider tests and zero slop.",
+			updatedAt: "2026-12-09 18:00",
 		},
 		{
 			id:        "dotnet-01-project-model",

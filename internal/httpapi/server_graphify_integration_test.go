@@ -273,3 +273,79 @@ func TestRetiredCodeGraphEnsureEndpointIsGone(t *testing.T) {
 		t.Fatalf("the CodeGraph endpoint is retired, got %d", response.Code)
 	}
 }
+
+func TestProjectMigrateEndpointForwardsRegisteredProjectType(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	// Root has a .csproj without top-level Assets/ProjectSettings (e.g., Unity UPM package):
+	// migration must honor the project's registered projectType ("unity") rather than falling back to dotnet.
+	if err := os.WriteFile(filepath.Join(root, "Package.csproj"), []byte("<Project />\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := catalog.NewStore()
+	project, err := store.ImportProject(catalog.ProjectInput{
+		Name:        "unity-upm-package",
+		Path:        root,
+		ProjectType: catalog.TemplateProjectTypeUnity,
+	})
+	if err != nil {
+		t.Fatalf("import project: %v", err)
+	}
+	var seenTypes []string
+	runner := &migrateEndpointFakeRunner{}
+	handler := newServer(store, nil, codexrouter.NewService(codexrouter.DefaultConfig()))
+	server := handler.(*Server)
+	server.migrator = migration.NewMigrator(migration.MigratorOptions{
+		Runner:   runner,
+		StateDir: t.TempDir(),
+		PreviewInit: func(input catalog.TemplateInitializationInput) (catalog.TemplateInitializationPreview, error) {
+			seenTypes = append(seenTypes, input.ProjectType)
+			return catalog.PreviewTemplateInitialization(input)
+		},
+		ApplyInit: func(input catalog.TemplateInitializationInput) (catalog.TemplateInitializationResult, error) {
+			seenTypes = append(seenTypes, input.ProjectType)
+			return catalog.ApplyTemplateInitialization(input)
+		},
+	})
+
+	response := requestJSON(t, server, http.MethodPost, "/api/projects/"+project.ID+"/migrate", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	if len(seenTypes) == 0 {
+		t.Fatal("expected PreviewInit/ApplyInit to be called")
+	}
+	for _, got := range seenTypes {
+		if got != catalog.TemplateProjectTypeUnity {
+			t.Fatalf("migrate passed projectType = %q, want %q (all=%v)", got, catalog.TemplateProjectTypeUnity, seenTypes)
+		}
+	}
+}
+
+type migrateEndpointFakeRunner struct{}
+
+func (migrateEndpointFakeRunner) Run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
+	switch name {
+	case "git":
+		return []byte("true"), nil
+	case "python", "python3":
+		return []byte("Python 3.12.1"), nil
+	case "graphify-mcp":
+		return []byte("usage"), errors.New("exit status 2")
+	case "graphify":
+		if len(args) > 0 && args[0] == "update" {
+			target := filepath.Join(dir, "graphify-out", "graph.json")
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(target, []byte("{}\n"), 0o644); err != nil {
+				return nil, err
+			}
+		}
+		return []byte("graphify 0.9.123"), nil
+	default:
+		return nil, errors.New("unexpected command " + name)
+	}
+}

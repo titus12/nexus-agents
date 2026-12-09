@@ -40,6 +40,7 @@ templates/
 skills/
   requirements-doc/          # 需求文档
   implementation-doc/        # 实施文档
+  implementation-exec/       # 实施执行（按 Unity/.NET/Go 自动路由规范与反偷懒门禁）
   implementation-review/     # 实施审查
   multica-project-bind/      # MultiCA 话题主项目绑定
 ```

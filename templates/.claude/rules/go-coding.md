@@ -18,8 +18,10 @@
 
 ## 错误与日志
 
-- 不得忽略错误；仅在已证明安全时才可显式丢弃。
-- 错误信息必须能说明失败的业务或操作上下文，并保留必要的根因。
+- 不得忽略错误；仅在已证明安全且注明理由时才可显式丢弃；禁止裸 `//nolint`（确需抑制须写成 `//nolint:<linter> // 原因`）。
+- 错误信息必须能说明失败的业务或操作上下文，并保留必要的根因；包内用 `%w` 保留错误链，系统对外边界按需用 `%v` 控制实现暴露；匹配错误用 `errors.Is` / `errors.As`（Go 1.26+ 优先 `errors.AsType[T]`）。
+- 单次处理原则：错误要么包装返回，要么在边界记录日志，不同时 log-and-return；`context.Canceled`/`DeadlineExceeded` 不当作普通业务失败重试或刷 Error。
+- 返回 `error` 或接口时禁止返回 typed-nil 指针，空分支显式 `return nil`。
 - 日志不得包含密码、令牌、密钥或其他敏感信息。
 - 避免在高频循环或热路径输出高等级日志；应汇总、降级或采样。
 
@@ -31,11 +33,13 @@
 - 优先使用项目现有的 logger；没有时优先 `log/slog` 的键值属性，而非格式化字符串。
 - 向支持 context 的 logger 传入 `context.Context`，以保留链路标识。
 
-## 并发与资源
+## 并发、安全与资源
 
-- goroutine、ticker、timer 和 channel 必须有明确的退出、停止或关闭路径。
-- 锁内不得执行网络、磁盘或其他不可控耗时操作。
+- goroutine、ticker、timer 和 channel 必须有明确的退出、停止或关闭路径；`wg.Add` 须在 `go` 前调用；热循环内禁止反复调用 `time.After`（改用 `time.NewTimer` + `Reset`）。
+- 锁内不得执行网络、磁盘或其他不可控耗时操作；`RWMutex` 禁止 RLock 升级 Lock。
 - 修改并发调用链前，检查回调、锁顺序、取消、超时和资源释放，避免死锁与泄漏。
+- 对入参 slice 做 `append` 前注意底层数组别名污染（必要时满切片表达式或 `slices.Clone`）；导出方法返回内部 slice/map 时按需做防御性拷贝；`int64→int32/uint32` 等窄化转换先做边界校验；`defer` 不直接放循环体内。
+- `http.Response.Body`、`sql.Rows`、`sql.Stmt` 与文件必关闭，遍历 `sql.Rows` 后须检查 `rows.Err()`。
 
 ## 性能
 
@@ -55,15 +59,20 @@
 
 - 同一业务规则的多个输入、边界和错误输入，优先使用表驱动测试和子测试；仅当业务语义、失败原因或诊断责任明显不同才拆分为独立命名测试。
 - 断言导出的行为、返回错误、领域状态和跨边界契约；不断言私有 helper、局部变量或偶然的内部调用顺序。
-- 对时钟、随机数、文件系统、网络和外部服务使用项目既有的 fake、stub 或边界注入方式；避免真实网络、`time.Sleep` 和全局随机状态。
+- 对时钟、随机数、文件系统、网络和外部服务使用项目既有的 fake、stub 或边界注入方式；避免真实网络、`time.Sleep` 和全局随机状态（Go 1.25+ 并发时间逻辑优先 `testing/synctest`，含 goroutine 包优先配合 `goleak`）。
+- 使用 `testify` 时，禁止在父测试建 `assert.New(t)` 并在 `t.Run` 闭包复用（须在子测试内用子测试 `t` 创建）；禁止为让套件变绿而新增 `t.Skip` 或 `//go:build ignore`。
 - 不为测试专门导出生产 API，也不为简单内部协作过度创建 interface；mock 只验证明确的外部边界契约。
 
-验证顺序：先定向，再按影响面扩大，并使用项目已有的 build tag、测试命令和静态检查约定。
+验证顺序：先定向，再按影响面扩大，并使用项目已有的 build tag、测试命令和静态检查约定（涉及并发改动加 `-race`；项目配置了 `golangci-lint` 或存在依赖变更时补跑 `golangci-lint run` / `govulncheck ./...`）。
 
 ```text
 go test ./path/to/package -run TestName -count=1
-go test ./path/to/package -count=1
+go test -race ./path/to/package -count=1
 go test ./...
 ```
 
 最终报告只能列出实际运行过的命令、结果、未验证范围和风险；计划中的命令不能写成已通过。
+
+## 深水区专题路由（按需）
+
+涉及复杂并发/泄漏、安全审计、pprof/benchstat 性能调优、跨包安全重构（`gopls`）或 Go 版本现代化时，结合全局 `implementation-exec` skill 的 `references/profile-go.md` 与 `references/deep-go-topics.md` 按需查阅对应章节。

@@ -38,8 +38,9 @@ type PreflightReport struct {
 }
 
 type ProjectRef struct {
-	ID   string `json:"id"`
-	Root string `json:"root"`
+	ID          string `json:"id"`
+	Root        string `json:"root"`
+	ProjectType string `json:"projectType,omitempty"`
 }
 
 func (m *Migrator) Preflight(ctx context.Context, project ProjectRef) PreflightReport {

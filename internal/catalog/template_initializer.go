@@ -771,6 +771,15 @@ func initializationSourceFiles(templateRoot string, projectType string) ([]strin
 }
 
 func includeTemplateInitializationPath(relativePath string, projectType string) bool {
+	if strings.HasPrefix(relativePath, ".opencode/commands/wf-go-") {
+		return projectType == TemplateProjectTypeGo
+	}
+	if strings.HasPrefix(relativePath, ".opencode/commands/wf-unity-") {
+		return projectType == TemplateProjectTypeUnity
+	}
+	if strings.HasPrefix(relativePath, ".opencode/commands/wf-dotnet-") {
+		return projectType == TemplateProjectTypeDotNet
+	}
 	if relativePath == "AGENTS.md" ||
 		relativePath == "opencode.json" ||
 		strings.HasPrefix(relativePath, "KnowledgeBase/") ||

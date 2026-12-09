@@ -10,9 +10,30 @@ its precedence rule: the project's existing logger, switch, and conventions win.
 
 | Section | Read when |
 |---|---|
+| [Runtime & Memory Guardrails](#runtime--memory-guardrails) | Writing or changing Unity C# logic or async/hot paths |
 | [Comments](#comments) | Adding or changing a method or type |
 | [Logging](#logging) | Adding or changing a log call |
 | [Enabling develop logs](#enabling-develop-logs) | Adding Debug logs or a new feature switch |
+
+## Runtime & Memory Guardrails
+
+- Respect Unity's actual C# / .NET Standard compatibility level in
+  `ProjectSettings/ProjectVersion.txt`; do not introduce server-side .NET 8+
+  APIs unless the project explicitly provides them.
+- Keep Unity API calls on the main thread; background threads operate only on
+  immutable snapshots taken at enqueue time. Re-check destruction, cancellation,
+  or generation guards after async/main-thread dispatch.
+- For `UnityEngine.Object` subclasses, check destruction with `obj == null` /
+  `if (obj)` — never replace with `?.`, `??`, or `is null` (they bypass
+  Unity's destroyed-object overload).
+- Avoid allocations in `Update` and high-frequency enqueue paths (no boxing,
+  LINQ chains, or capturing closures); keep queues and retry buffers bounded.
+- Account for IL2CPP/AOT trimming (avoid unpreserved dynamic reflection or
+  runtime `MakeGenericType` over value types) and HybridCLR assembly boundaries
+  when enabled.
+- Catch SDK/internal exceptions at public boundaries; isolate event subscriber
+  exceptions; use monotonic clocks and injectable dependencies so EditMode and
+  PlayMode tests remain deterministic without `Task.Delay` or `WaitForSeconds`.
 
 ## Comments
 
